@@ -6077,6 +6077,11 @@
 
         MUSIC_IOS_FULL_PLAYER_OPEN = true;
         player.addClass('lm-ios-full-player--visible');
+        var root = player.get(0);
+        if (root) {
+            root.scrollTop = 0;
+            root.scrollLeft = 0;
+        }
         player.attr('data-scroll-current', 'true');
         $('body').addClass('lm-ios-full-player-open');
         bumpMusicHeatMetric('fullPlayerOpen');
@@ -6094,6 +6099,50 @@
             });
             Lampa.Controller.toggle('lampac_music_full_player');
         }
+    }
+
+    function scrollStandaloneIosElement(element, block, smooth) {
+        if (!element || typeof element.getBoundingClientRect !== 'function') return;
+
+        var root = $(element).closest('.lm-ios-full-player').get(0);
+        if (!root) return;
+
+        // overflow:hidden is still programmatically scrollable in WebKit. Keep the
+        // fullscreen root fixed and move only one of the lists owned by the player.
+        root.scrollTop = 0;
+        root.scrollLeft = 0;
+
+        var scroller = $(element).closest('.lm-ios-full-player__queue-list, .lm-ios-full-player__sheet-body').get(0);
+        if (!scroller || !root.contains(scroller)) return;
+
+        var maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (!maxScrollTop) return;
+
+        var elementBox = element.getBoundingClientRect();
+        var scrollerBox = scroller.getBoundingClientRect();
+        var target = scroller.scrollTop;
+
+        if (block === 'center') {
+            target += elementBox.top - scrollerBox.top - (scroller.clientHeight - elementBox.height) / 2;
+        } else if (elementBox.top < scrollerBox.top) {
+            target += elementBox.top - scrollerBox.top;
+        } else if (elementBox.bottom > scrollerBox.bottom) {
+            target += elementBox.bottom - scrollerBox.bottom;
+        } else {
+            return;
+        }
+
+        target = Math.max(0, Math.min(maxScrollTop, Math.round(target)));
+        if (target === scroller.scrollTop) return;
+
+        if (smooth && typeof scroller.scrollTo === 'function') {
+            try {
+                scroller.scrollTo({ top: target, behavior: 'smooth' });
+                return;
+            } catch (e) {}
+        }
+
+        scroller.scrollTop = target;
     }
 
     function closeStandaloneIosFullPlayer() {
@@ -7191,12 +7240,8 @@
             return;
         }
 
-        if (element && typeof element.scrollIntoView === 'function') {
-            try {
-                element.scrollIntoView({ block: 'center', behavior: force ? 'auto' : 'smooth' });
-            } catch (e) {
-                element.scrollIntoView();
-            }
+        if (element) {
+            scrollStandaloneIosElement(element, 'center', !force);
             bumpMusicHeatMetric('fullPlayerLyricsScroll');
         }
 
@@ -7423,8 +7468,8 @@
             player.data(inSheet ? 'sheetFocus' : 'mainFocus', this);
             if ($(this).hasClass('lm-ios-full-player__lyrics-line'))
                 player.attr('data-lyrics-manual', String(Date.now()));
-            if (inSheet && typeof this.scrollIntoView === 'function')
-                this.scrollIntoView({ block: 'nearest' });
+            if (inSheet)
+                scrollStandaloneIosElement(this, 'nearest', false);
         });
 
         controls.filter('.lm-ios-full-player__seek').on('keydown', function (event) {
@@ -7636,13 +7681,8 @@
 
             player.removeAttr('data-scroll-current');
 
-            if (scroller && current) {
-                try {
-                    current.scrollIntoView({ block: 'center' });
-                } catch (e) {
-                    scroller.scrollTop = Math.max(0, current.offsetTop - (scroller.clientHeight / 2) + (current.clientHeight / 2));
-                }
-            }
+            if (scroller && current)
+                scrollStandaloneIosElement(current, 'center', false);
         }
 
         bumpMusicHeatDuration('fullPlayerQueueUpdate', heatStartedAt);
@@ -9902,9 +9942,10 @@
     // --- авто-скип мёртвого трека очереди ---
     // Раньше провал резолва был тупиком: Noty + стоящая очередь, дальше только
     // руками. Скипаем ТОЛЬКО честный отказ сервера (available=false — все
-    // провайдеры не нашли источник); сетевой сбой (json=null/битый ответ) НЕ
-    // скипаем — iOS душит сеть скрытой страницы, и авто-скип прощёлкал бы
-    // живые треки под локскрином. Кап подряд идущих скипов ограничивает
+    // провайдеры не нашли источник); сбой клиент↔Lampac (json=null/битый ответ)
+    // и сервер↔audio-provider (reason=transient) НЕ скипаем — iOS душит сеть
+    // скрытой страницы, и авто-скип прощёлкал бы живые треки под локскрином.
+    // Кап подряд идущих скипов ограничивает
     // каскад по мёртвой полосе плейлиста; счётчик сбрасывается только на
     // реальном старте звука (playing с настоящим src), не на выборе трека.
     var MUSIC_AUTO_SKIP_LIMIT = 3;
@@ -9916,6 +9957,7 @@
 
     function maybeAutoSkipUnavailableTrack(json, advance) {
         if (!json || json.available !== false) return false;
+        if (json.reason === 'transient') return false;
         if (getStandaloneIosRepeatMode() === 'one') return false;
 
         if (MUSIC_AUTO_SKIP_COUNT >= MUSIC_AUTO_SKIP_LIMIT) {
@@ -10211,11 +10253,17 @@
 
         if (media && isFinite(media.currentTime)) {
             var current = Number(media.currentTime);
+            var wallDelta = pending.lastWallAt ? Math.max(0, now - pending.lastWallAt) : 0;
 
             if (typeof pending.lastMediaTime === 'number' && isFinite(pending.lastMediaTime)) {
                 var mediaDelta = current - pending.lastMediaTime;
-                if (mediaDelta > 0 && mediaDelta < 30)
-                    pending.playedMs += Math.round(mediaDelta * 1000);
+                if (media.paused !== true && media.seeking !== true && mediaDelta > 0 && mediaDelta < 30) {
+                    // A seek can move currentTime by many seconds between two
+                    // adjacent events. Credit no more than real elapsed time,
+                    // so changing position cannot forge listening.
+                    var creditedMs = Math.min(mediaDelta * 1000, wallDelta);
+                    pending.playedMs += Math.max(0, Math.round(creditedMs));
+                }
             }
 
             pending.lastMediaTime = current;
@@ -10392,11 +10440,16 @@
 
     // ===== LAMPA PLAYER BRIDGE =====
 
-    function attachInternalPlaylistDeferred(trackId, list) {
+    function attachInternalPlaylistDeferred(trackId, list, isStale) {
         if (!trackId || !list || !list.length) return;
 
         [80, 300].forEach(function (delay) {
             setTimeout(function () {
+                if (isStale && isStale()) {
+                    traceEmbeddedIos('playlist-attach-stale', 'delay=' + delay, true);
+                    return;
+                }
+
                 var work = activePlayerData();
                 if (!work || !work.from_music_cluster || work.music_track_id !== trackId) {
                     traceEmbeddedIos('playlist-attach-bail', 'delay=' + delay + ' work=' + !!work
@@ -11495,8 +11548,9 @@
                     if (!(tracks.length > 1 && usesInternalPlaybackFlow())) {
                         Lampa.Player.playlist(list);
                     } else {
-                        attachInternalPlaylistDeferred(tracks[index].id, list);
+                        attachInternalPlaylistDeferred(tracks[index].id, list, launchStale);
                         setTimeout(function () {
+                            if (launchStale()) return;
                             var work = activePlayerData();
                             if (work && work.from_music_cluster && work.music_track_id) {
                                 flushPendingInternalPlaylist(work.music_track_id);
