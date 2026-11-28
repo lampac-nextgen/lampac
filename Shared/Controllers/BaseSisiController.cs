@@ -545,7 +545,8 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
         }
 
         Response.ContentType = "application/json; charset=utf-8";
-        Response.Headers.CacheControl = "no-cache";
+        if (Response.GetTypedHeaders().CacheControl?.NoStore != true)
+            Response.Headers.CacheControl = "no-cache";
 
         using (var writer = new Utf8JsonWriter(
              BodyWriter,
