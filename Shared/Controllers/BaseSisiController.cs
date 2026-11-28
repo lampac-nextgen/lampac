@@ -106,6 +106,8 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
 
     public T init { get; private set; }
 
+    private string routeCacheKey;
+
     BaseSettings baseconf { get; set; }
 
     public Func<JObject, T, T, T> loadKitInitialization { get; set; }
@@ -128,6 +130,7 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
         baseconf = init;
         this.init = (T)init.Clone();
         this.init.IsCloneable = true;
+        routeCacheKey = EventListener.SisiRoute?.Invoke(this.init);
     }
 
 
@@ -686,10 +689,10 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
 
     #region InvokeCacheResult
     public ValueTask<CacheResult<Tresut>> InvokeCacheResult<Tresut>(string key, int cacheTime, JsonTypeInfo<Tresut> jsonType, Func<CacheResult<Tresut>, Task<CacheResult<Tresut>>> onget, bool? memory = null, bool textJson = false)
-        => InvokeBaseCacheResult(key, this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
+        => InvokeBaseCacheResult(routeCacheKey == null ? key : $"{key}:route:{routeCacheKey}", this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
 
     public ValueTask<CacheResult<Tresut>> InvokeCacheResult<Tresut>(string key, int cacheTime, Func<CacheResult<Tresut>, Task<CacheResult<Tresut>>> onget, bool? memory = null, JsonTypeInfo<Tresut> jsonType = null, bool textJson = false)
-        => InvokeBaseCacheResult(key, this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
+        => InvokeBaseCacheResult(routeCacheKey == null ? key : $"{key}:route:{routeCacheKey}", this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
     #endregion
 
     #region JSRuntime
