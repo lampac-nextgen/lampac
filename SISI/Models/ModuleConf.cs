@@ -2,6 +2,8 @@
 
 public class ModuleConf : SisiConf
 {
+    public string[] localProxyEndpoints { get; set; }
+
     public bool spider { get; set; }
 
     public bool lgbt { get; set; }
