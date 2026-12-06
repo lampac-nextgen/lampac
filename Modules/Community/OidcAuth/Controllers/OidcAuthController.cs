@@ -114,8 +114,8 @@ namespace OidcAuth.Controllers
             if (Request.Cookies.TryGetValue(cookieName, out string? token))
                 AdminSessionService.Revoke(token);
 
-            Response.Cookies.Delete(cookieName, new CookieOptions { Path = "/" });
-            Response.Cookies.Delete("accspasswd", new CookieOptions { Path = "/" });
+            Response.Cookies.Delete(cookieName, new CookieOptions { Path = "/", IsEssential = true });
+            Response.Cookies.Delete("accspasswd", new CookieOptions { Path = "/", IsEssential = true });
 
             if (idp && IsEnabled(out _))
             {
@@ -247,6 +247,7 @@ namespace OidcAuth.Controllers
                         HttpOnly = true,
                         Secure = secure,
                         SameSite = SameSiteMode.Lax,
+                        IsEssential = true,
                         Path = "/",
                         MaxAge = TimeSpan.FromHours(Math.Clamp(sessionHours, 1, 24 * 180))
                     });

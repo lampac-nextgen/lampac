@@ -55,7 +55,7 @@ internal static class AdminSessionService
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(KeyPath)!);
-                File.WriteAllText(KeyPath, Convert.ToBase64String(fresh), Encoding.UTF8);
+                File.WriteAllText(KeyPath, Convert.ToBase64String(fresh), new UTF8Encoding(false));
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
