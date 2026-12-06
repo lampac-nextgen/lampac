@@ -40,7 +40,8 @@ internal sealed record RouteResolution(
     ResolvedMode Mode,
     string? OutboundId,
     RouteRule? Rule,
-    string Domain
+    string Domain,
+    string BindingKey
 );
 
 internal static class SmartDomainRouter
@@ -54,38 +55,61 @@ internal static class SmartDomainRouter
         var state = StateStore.State;
         string domain = ExtractHost(url);
         if (string.IsNullOrEmpty(domain))
-            return new RouteResolution(ResolvedMode.Bypass, null, null, "");
+            return new RouteResolution(ResolvedMode.Bypass, null, null, "", "");
 
         if (IsBypassDomain(domain, state.smart))
-            return new RouteResolution(ResolvedMode.Direct, "direct", null, domain);
+            return new RouteResolution(ResolvedMode.Direct, "direct", null, domain, domain);
 
         RouteRule? rule = MatchRule(state.routes, url, domain, providerName);
+        string bindingKey = GetBindingKey(domain, rule);
         if (rule != null)
         {
             if (rule.mode == "direct")
-                return new RouteResolution(ResolvedMode.Direct, "direct", rule, domain);
+                return new RouteResolution(ResolvedMode.Direct, "direct", rule, domain, bindingKey);
 
             if (rule.mode == "outbound" && !string.IsNullOrWhiteSpace(rule.outboundId))
             {
                 bool exists = string.Equals(rule.outboundId, "direct", StringComparison.OrdinalIgnoreCase) ||
                     state.profiles.Any(p => p.enabled && string.Equals(p.id, rule.outboundId, StringComparison.OrdinalIgnoreCase));
                 if (exists)
-                    return new RouteResolution(ResolvedMode.Pinned, rule.outboundId, rule, domain);
+                    return new RouteResolution(ResolvedMode.Pinned, rule.outboundId, rule, domain, bindingKey);
             }
 
             if (rule.mode == "smart" && state.smart.enable)
-                return ResolveSmartCached(domain, rule, state);
+                return ResolveSmartCached(domain, bindingKey, rule, state);
         }
 
         if (state.smart.enable && state.smart.globalSmartMode)
-            return ResolveSmartCached(domain, null, state);
+            return ResolveSmartCached(domain, domain, null, state);
 
-        return new RouteResolution(ResolvedMode.Bypass, null, null, domain);
+        return new RouteResolution(ResolvedMode.Bypass, null, null, domain, domain);
     }
 
-    static RouteResolution ResolveSmartCached(string domain, RouteRule? rule, SingBoxState state)
+    internal static RouteRule? MatchProviderRule(string? providerName)
     {
-        var binding = StateStore.GetBinding(domain);
+        if (string.IsNullOrWhiteSpace(providerName))
+            return null;
+
+        var rules = StateStore.State.routes;
+        if (rules == null || rules.Count == 0)
+            return null;
+
+        return rules.FirstOrDefault(r =>
+            r.enabled &&
+            r.matchType == "provider" &&
+            string.Equals(r.pattern?.Trim(), providerName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static string GetBindingKey(string domain, RouteRule? rule)
+    {
+        if (rule != null && rule.matchType == "provider" && !string.IsNullOrWhiteSpace(rule.pattern))
+            return $"provider:{rule.pattern.Trim().ToLowerInvariant()}";
+        return domain;
+    }
+
+    static RouteResolution ResolveSmartCached(string domain, string bindingKey, RouteRule? rule, SingBoxState state)
+    {
+        var binding = StateStore.GetBinding(bindingKey);
         if (binding != null && !string.IsNullOrWhiteSpace(binding.activeOutboundId))
         {
             if (IsCandidateAllowed(binding.activeOutboundId, state, rule) &&
@@ -97,11 +121,11 @@ internal static class SmartDomainRouter
                     binding.lastProbedAt.Value.AddMinutes(state.smart.reprobeIntervalMinutes) < DateTimeOffset.UtcNow;
 
                 if (!stale)
-                    return new RouteResolution(ResolvedMode.Smart, binding.activeOutboundId, rule, domain);
+                    return new RouteResolution(ResolvedMode.Smart, binding.activeOutboundId, rule, domain, bindingKey);
             }
         }
 
-        return new RouteResolution(ResolvedMode.Smart, null, rule, domain);
+        return new RouteResolution(ResolvedMode.Smart, null, rule, domain, bindingKey);
     }
 
     public static async Task<DomainBinding> EnsureSelectedAsync(
@@ -115,8 +139,9 @@ internal static class SmartDomainRouter
         if (string.IsNullOrEmpty(domain))
             throw new ArgumentException("invalid url", nameof(url));
 
+        string bindingKey = GetBindingKey(domain, rule);
         var state = StateStore.SnapshotState();
-        var existing = StateStore.GetBinding(domain);
+        var existing = StateStore.GetBinding(bindingKey);
 
         if (!forceReprobe && existing != null && !string.IsNullOrWhiteSpace(existing.activeOutboundId))
         {
@@ -133,12 +158,12 @@ internal static class SmartDomainRouter
             }
         }
 
-        SemaphoreSlim sem = _domainLocks.GetOrAdd(domain, _ => new SemaphoreSlim(1, 1));
+        SemaphoreSlim sem = _domainLocks.GetOrAdd(bindingKey, _ => new SemaphoreSlim(1, 1));
         await sem.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             state = StateStore.SnapshotState();
-            existing = StateStore.GetBinding(domain);
+            existing = StateStore.GetBinding(bindingKey);
 
             if (!forceReprobe && existing != null && !string.IsNullOrWhiteSpace(existing.activeOutboundId) &&
                 IsCandidateAllowed(existing.activeOutboundId, state, rule) &&
@@ -153,7 +178,7 @@ internal static class SmartDomainRouter
                     return existing;
             }
 
-            return await ProbeAllUnlockedAsync(domain, url, state, rule, existing, waitAll, ct).ConfigureAwait(false);
+            return await ProbeAllUnlockedAsync(bindingKey, domain, url, state, rule, existing, waitAll, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -162,6 +187,7 @@ internal static class SmartDomainRouter
     }
 
     static async Task<DomainBinding> ProbeAllUnlockedAsync(
+        string bindingKey,
         string domain,
         string probeUrl,
         SingBoxState state,
@@ -194,7 +220,7 @@ internal static class SmartDomainRouter
             try
             {
                 RawProbeResult[] all = await Task.WhenAll(pending).ConfigureAwait(false);
-                return PersistConsensus(domain, normalizedUrl, state, previous, all.ToList(), isFinal: true);
+                return PersistConsensus(bindingKey, normalizedUrl, state, previous, all.ToList(), isFinal: true);
             }
             finally
             {
@@ -260,7 +286,7 @@ internal static class SmartDomainRouter
             }
         }
 
-        var fastBinding = PersistConsensus(domain, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0);
+        var fastBinding = PersistConsensus(bindingKey, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0);
 
         if (pending.Count > 0)
         {
@@ -274,7 +300,7 @@ internal static class SmartDomainRouter
                     var full = new List<RawProbeResult>(initialSnapshot.Count + rest.Length);
                     full.AddRange(initialSnapshot);
                     full.AddRange(rest);
-                    MergeBackgroundConsensus(domain, normalizedUrl, state, full);
+                    MergeBackgroundConsensus(bindingKey, normalizedUrl, state, full);
                 }
                 catch { }
                 finally

@@ -131,7 +131,7 @@ internal static class SmartRouterProxy
     {
         string probeUrl = port == 443 ? $"https://{host}/" : $"https://{host}:{port}/";
         RouteResolution resolution = !string.IsNullOrWhiteSpace(forcedOutbound)
-            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, host)
+            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, host, host)
             : SmartDomainRouter.Resolve(probeUrl, providerHint);
         TcpClient? upstream = null;
         string? usedOutbound = null;
@@ -153,7 +153,7 @@ internal static class SmartRouterProxy
 
                 if (resolution.Mode == ResolvedMode.Smart)
                 {
-                    SmartDomainRouter.ReportFailure(host, outboundId, ex.Message, resolution.Rule);
+                    SmartDomainRouter.ReportFailure(resolution.BindingKey, outboundId, ex.Message, resolution.Rule);
                     resolution = SmartDomainRouter.Resolve(probeUrl, providerHint);
                     continue;
                 }
@@ -205,7 +205,7 @@ internal static class SmartRouterProxy
         }
 
         RouteResolution resolution = !string.IsNullOrWhiteSpace(forcedOutbound)
-            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, uri.Host)
+            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, uri.Host, uri.Host)
             : SmartDomainRouter.Resolve(target, providerHint);
         TcpClient? upstream = null;
         UpstreamProxyTarget? httpProxyTarget = null;
@@ -242,7 +242,7 @@ internal static class SmartRouterProxy
                 upstream = null;
                 if (resolution.Mode == ResolvedMode.Smart)
                 {
-                    SmartDomainRouter.ReportFailure(uri.Host, usedOutbound, ex.Message, resolution.Rule);
+                    SmartDomainRouter.ReportFailure(resolution.BindingKey, usedOutbound, ex.Message, resolution.Rule);
                     resolution = SmartDomainRouter.Resolve(target, providerHint);
                     continue;
                 }

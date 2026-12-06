@@ -346,6 +346,7 @@ public class SingBoxController : BaseController
                 s.routes.Add(rule);
         });
 
+        ModInit.SyncGlobalProxies();
         return JsonOk(new { ok = true, state = saved });
     }
 
@@ -355,6 +356,7 @@ public class SingBoxController : BaseController
     {
         var saved = StateStore.UpdateState(s =>
             s.routes.RemoveAll(r => string.Equals(r.id, id, StringComparison.OrdinalIgnoreCase)));
+        ModInit.SyncGlobalProxies();
         return JsonOk(new { ok = true, state = saved });
     }
 
