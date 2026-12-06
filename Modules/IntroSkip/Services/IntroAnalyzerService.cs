@@ -53,7 +53,10 @@ public static class IntroAnalyzerService
         {
             var existing = SkipStore.GetRecord(src.key);
             if (existing != null && existing.status is "ready" or "manual")
+            {
+                SkipBumperService.EnqueuePrewarm(src, existing, ModInit.conf);
                 return;
+            }
         }
 
         _ = EnsureAnalyzedAsync(src, force, CancellationToken.None);
@@ -187,6 +190,8 @@ public static class IntroAnalyzerService
             rec.status = intervals.Count > 0 ? "ready" : "none";
             rec.error = null;
             SkipStore.UpsertRecord(rec);
+            if (rec.status == "ready")
+                SkipBumperService.EnqueuePrewarm(src, rec, conf);
             return rec;
         }
         catch (Exception ex)
@@ -242,6 +247,8 @@ public static class IntroAnalyzerService
         nRec.intervals = nRec.intervals.OrderBy(i => i.start).ToList();
         nRec.status = nRec.intervals.Count > 0 ? "ready" : nRec.status;
         SkipStore.UpsertRecord(nRec);
+        if (nRec.status == "ready")
+            SkipBumperService.EnqueuePrewarm(neighbor, nRec, conf);
     }
 
     static async Task<(List<SkipInterval> intervalsA, List<SkipInterval> intervalsB, double durationA, double durationB)> AnalyzePairByAudioAsync(
@@ -470,6 +477,14 @@ public static class IntroAnalyzerService
         }
         catch { }
 
+        return null;
+    }
+
+    public static async Task<(string text, Uri finalUri)?> FetchMediaPlaylistForPrewarmAsync(string streamUrl, CancellationToken ct)
+    {
+        var prep = await PrepareMediaInputAsync(streamUrl, ct).ConfigureAwait(false);
+        if (prep.IsHls && !string.IsNullOrEmpty(prep.RawPlaylist) && prep.PlaylistBaseUri != null)
+            return (prep.RawPlaylist, prep.PlaylistBaseUri);
         return null;
     }
 

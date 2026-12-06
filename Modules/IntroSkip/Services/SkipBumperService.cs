@@ -46,16 +46,18 @@ public static class SkipBumperService
     public static double ClampDuration(IntroSkipConf conf)
         => Math.Clamp(conf.transitionDurationSeconds, 1.0, 4.0);
 
-    public static string ComputeSourceId(string episodeKey, string type, IReadOnlyList<string> segmentUris)
+    public static string ComputeSourceId(string episodeKey, string type, double cutStart, double cutEnd)
     {
-        string raw = $"{episodeKey}|{NormalizeType(type)}|{string.Join("|", segmentUris)}";
+        int s = (int)Math.Round(cutStart);
+        int e = (int)Math.Round(cutEnd);
+        string raw = $"{episodeKey.Trim().ToLowerInvariant()}|{NormalizeType(type)}|{s}-{e}";
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant()[..16];
     }
 
-    public static string RegisterBlurSource(string episodeKey, string type, IReadOnlyList<string> segmentUris, string? keyLine, IntroSkipConf conf)
+    public static string RegisterBlurSource(string episodeKey, string type, double cutStart, double cutEnd, IReadOnlyList<string> segmentUris, string? keyLine, IntroSkipConf conf)
     {
         string normType = NormalizeType(type);
-        string id = ComputeSourceId(episodeKey, normType, segmentUris);
+        string id = ComputeSourceId(episodeKey, normType, cutStart, cutEnd);
         var src = new BlurBumperSource(id, normType, segmentUris.ToList(), keyLine);
         BlurSources[id] = src;
 
@@ -67,6 +69,68 @@ public static class SkipBumperService
 
         _ = GetOrBuildBlurBumperAsync(id, conf, CancellationToken.None);
         return id;
+    }
+
+    static readonly ConcurrentDictionary<string, byte> PrewarmedEpisodes = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void EnqueuePrewarm(EpisodeSourceRef? src, EpisodeSkipRecord? rec, IntroSkipConf conf)
+    {
+        if (src == null || rec == null || rec.disabled || rec.intervals.Count == 0)
+            return;
+        if (!conf.ShouldCutStream || !conf.cutHls)
+            return;
+
+        string style = NormalizeStyle(conf.transitionStyle);
+        if (style == "hard")
+            return;
+
+        foreach (var iv in rec.intervals)
+            _ = GetOrBuildCardBumperAsync(iv.type, conf, CancellationToken.None);
+
+        if (style != "blur")
+            return;
+
+        string prewarmKey = $"{src.key}|{rec.intervals.Count}";
+        if (!PrewarmedEpisodes.TryAdd(prewarmKey, 0))
+            return;
+
+        if (PrewarmedEpisodes.Count > 2000)
+        {
+            foreach (var k in PrewarmedEpisodes.Keys.Take(400))
+                PrewarmedEpisodes.TryRemove(k, out _);
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                string? url = await IntroAnalyzerService.ResolvePlayableUrlAsync(src, cts.Token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(url))
+                {
+                    PrewarmedEpisodes.TryRemove(prewarmKey, out _);
+                    return;
+                }
+
+                var fetched = await IntroAnalyzerService.FetchMediaPlaylistForPrewarmAsync(url, cts.Token).ConfigureAwait(false);
+                if (fetched == null)
+                {
+                    PrewarmedEpisodes.TryRemove(prewarmKey, out _);
+                    return;
+                }
+
+                var samples = HlsSplicerService.CollectBumperSamples(fetched.Value.text, fetched.Value.finalUri, rec.intervals, conf);
+                foreach (var sample in samples)
+                {
+                    if (sample.SegmentUris.Count > 0)
+                        RegisterBlurSource(src.key, sample.Type, sample.CutStart, sample.CutEnd, sample.SegmentUris, sample.KeyLine, conf);
+                }
+            }
+            catch
+            {
+                PrewarmedEpisodes.TryRemove(prewarmKey, out _);
+            }
+        });
     }
 
     public static Task<string?> GetOrBuildCardBumperAsync(string type, IntroSkipConf conf, CancellationToken ct)
@@ -124,9 +188,15 @@ public static class SkipBumperService
 
         if (normStyle == "blur" && !string.IsNullOrWhiteSpace(id))
         {
+            double dur = ClampDuration(conf);
+            int durMs = (int)Math.Round(dur * 1000);
+            string directPath = Path.Combine(EnsureCacheDir(conf), $"blur_v2_{id}_{durMs}.ts");
+            if (File.Exists(directPath) && new FileInfo(directPath).Length > 1024)
+                return directPath;
+
             var blurTask = GetOrBuildBlurBumperAsync(id, conf, ct);
             using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            waitCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
+            waitCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
             try
             {
                 var finished = await Task.WhenAny(blurTask, Task.Delay(Timeout.Infinite, waitCts.Token)).ConfigureAwait(false);
@@ -259,6 +329,7 @@ public static class SkipBumperService
                 "-f", "lavfi", "-t", durStr, "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                 "-filter_complex", filterComplex,
                 "-map", "[v]", "-map", "2:a",
+                "-threads", "2",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
                 "-pix_fmt", "yuv420p", "-g", "24",
                 "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2",

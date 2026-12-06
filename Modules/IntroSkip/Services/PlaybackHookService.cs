@@ -244,6 +244,9 @@ public static class PlaybackHookService
             src.streamUrl = e.video.url;
             BindEpisodeUrls(e.video.url, e.video.quality, src.key, clientUid);
             IngestProviderSegments(src, e.video.segments);
+            var curRec = SkipStore.GetRecord(src.key);
+            if (curRec != null && curRec.status is "ready" or "manual")
+                SkipBumperService.EnqueuePrewarm(src, curRec, conf);
             IntroAnalyzerService.EnqueueUpcoming(src, conf);
 
             bool willCut = conf.ShouldCutStream && IsProxiedUrl(e.video.url);
@@ -412,18 +415,18 @@ public static class PlaybackHookService
             string proxyPrefix = hostBase + "/proxy/";
             string style = SkipBumperService.NormalizeStyle(conf.transitionStyle);
 
-            Func<string, IReadOnlyList<string>, string?, string?>? bumperFactory = style switch
+            Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperFactory = style switch
             {
-                "card" => (cutType, _, _) =>
+                "card" => (cutType, _, _, _, _) =>
                 {
                     string normType = SkipBumperService.NormalizeType(cutType);
                     _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
                     return $"{hostBase}/introskip/bumper/card/{normType}.ts";
                 },
-                "blur" => (cutType, sampleUris, keyLine) =>
+                "blur" => (cutType, cutStart, cutEnd, sampleUris, keyLine) =>
                 {
                     string normType = SkipBumperService.NormalizeType(cutType);
-                    string id = SkipBumperService.RegisterBlurSource(src.key, normType, sampleUris, keyLine, conf);
+                    string id = SkipBumperService.RegisterBlurSource(src.key, normType, cutStart, cutEnd, sampleUris, keyLine, conf);
                     _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
                     return $"{hostBase}/introskip/bumper/blur/{normType}.ts?id={id}";
                 },

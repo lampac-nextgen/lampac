@@ -14,6 +14,8 @@ public record HlsSegmentEntry(double Start, double Duration, string RawUri, stri
 
 public record EffectiveCut(double Start, double End, string Type);
 
+public record BumperSampleBatch(string Type, double CutStart, double CutEnd, List<string> SegmentUris, string? KeyLine);
+
 public record HlsSpliceResult(
     string PlaylistText,
     bool IsMasterPlaylist,
@@ -34,7 +36,7 @@ public static class HlsSplicerService
         ProxyLinkModel? decryptLink,
         string? proxyPrefix,
         string? episodeKeyForVariants = null,
-        Func<string, IReadOnlyList<string>, string?, string?>? bumperUrlFactory = null)
+        Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperUrlFactory = null)
     {
         var lines = rawPlaylist.Replace("\r\n", "\n").Split('\n');
         bool isMaster = lines.Any(l => l.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase));
@@ -104,7 +106,7 @@ public static class HlsSplicerService
         double cutSeconds = 0;
         bool keptAny = false;
         bool previousWasDropped = false;
-        string droppedCutType = "op";
+        EffectiveCut? droppedCut = null;
         string? keyLineDuringDrop = null;
         var droppedSegUrls = new List<string>();
         string transitionStyle = SkipBumperService.NormalizeStyle(conf.transitionStyle);
@@ -116,14 +118,14 @@ public static class HlsSplicerService
                 ? ProxyLink.Encrypt(seg.ResolvedUri, decryptLink, prefix: [proxyPrefix])
                 : seg.ResolvedUri;
 
-            string? matchedType = FindDroppedCutType(seg.Start, seg.Start + seg.Duration, effectiveCuts);
-            if (matchedType != null)
+            EffectiveCut? matchedCut = FindDroppedCut(seg.Start, seg.Start + seg.Duration, effectiveCuts);
+            if (matchedCut != null)
             {
                 dropped++;
                 cutSeconds += seg.Duration;
                 if (!previousWasDropped)
                 {
-                    droppedCutType = matchedType;
+                    droppedCut = matchedCut;
                     keyLineDuringDrop = activeKeyLine;
                     droppedSegUrls.Clear();
                 }
@@ -150,10 +152,15 @@ public static class HlsSplicerService
             if (previousWasDropped)
             {
                 string? bumperUrl = null;
-                if (transitionStyle != "hard" && bumperUrlFactory != null && droppedSegUrls.Count > 0)
+                if (transitionStyle != "hard" && bumperUrlFactory != null && droppedCut != null && droppedSegUrls.Count > 0)
                 {
-                    var sampleUris = PickSampleSegments(droppedSegUrls, 3);
-                    bumperUrl = bumperUrlFactory(droppedCutType, sampleUris, IsEncryptedKeyLine(keyLineDuringDrop) ? keyLineDuringDrop : null);
+                    var sampleUris = PickSampleSegments(droppedSegUrls, 2);
+                    bumperUrl = bumperUrlFactory(
+                        droppedCut.Type,
+                        droppedCut.Start,
+                        droppedCut.End,
+                        sampleUris,
+                        IsEncryptedKeyLine(keyLineDuringDrop) ? keyLineDuringDrop : null);
                 }
 
                 if (!string.IsNullOrEmpty(bumperUrl))
@@ -414,7 +421,96 @@ public static class HlsSplicerService
         return MergeTypedRanges(cuts);
     }
 
-    static string? FindDroppedCutType(double segStart, double segEnd, List<EffectiveCut> cuts)
+    public static List<BumperSampleBatch> CollectBumperSamples(
+        string rawPlaylist,
+        Uri baseUri,
+        IReadOnlyList<SkipInterval> intervals,
+        IntroSkipConf conf)
+    {
+        var result = new List<BumperSampleBatch>();
+        var lines = rawPlaylist.Replace("\r\n", "\n").Split('\n');
+        if (lines.Any(l => l.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase)))
+            return result;
+
+        var segments = new List<HlsSegmentEntry>();
+        var pendingPrefix = new List<string>();
+        double cursor = 0;
+        double pendingDur = -1;
+        string? activeKey = null;
+
+        foreach (var rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith("#EXT-X-ENDLIST", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+            {
+                pendingDur = ParseExtInfDuration(line);
+                continue;
+            }
+
+            if (line.StartsWith('#'))
+            {
+                if (line.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase))
+                    pendingPrefix.Add(RewriteTagUriAttribute(line, baseUri, null, null));
+                continue;
+            }
+
+            string resolved = ResolveUri(baseUri, line);
+            double dur = pendingDur > 0 ? pendingDur : 0;
+            segments.Add(new HlsSegmentEntry(cursor, dur, line, resolved, new List<string>(pendingPrefix)));
+            cursor += dur;
+            pendingPrefix.Clear();
+            pendingDur = -1;
+        }
+
+        var cuts = BuildTypedEffectiveCuts(intervals, cursor, conf);
+        if (cuts.Count == 0)
+            return result;
+
+        bool inDrop = false;
+        EffectiveCut? curCut = null;
+        string? dropKey = null;
+        var batch = new List<string>();
+
+        foreach (var seg in segments)
+        {
+            foreach (var p in seg.PrefixLines)
+            {
+                if (p.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase))
+                    activeKey = p;
+            }
+
+            var matched = FindDroppedCut(seg.Start, seg.Start + seg.Duration, cuts);
+            if (matched != null)
+            {
+                if (!inDrop)
+                {
+                    inDrop = true;
+                    curCut = matched;
+                    dropKey = activeKey;
+                    batch.Clear();
+                }
+                batch.Add(seg.ResolvedUri);
+            }
+            else if (inDrop && curCut != null && batch.Count > 0)
+            {
+                result.Add(new BumperSampleBatch(
+                    curCut.Type,
+                    curCut.Start,
+                    curCut.End,
+                    PickSampleSegments(batch, 2),
+                    IsEncryptedKeyLine(dropKey) ? dropKey : null));
+                inDrop = false;
+                batch.Clear();
+            }
+        }
+
+        return result;
+    }
+
+    static EffectiveCut? FindDroppedCut(double segStart, double segEnd, List<EffectiveCut> cuts)
     {
         double segLen = segEnd - segStart;
         if (segLen <= 0 || cuts.Count == 0)
@@ -423,13 +519,13 @@ public static class HlsSplicerService
         foreach (var c in cuts)
         {
             if (segStart >= c.Start && segEnd <= c.End)
-                return c.Type;
+                return c;
 
             if (segLen > 6.5)
             {
                 double overlap = Math.Min(segEnd, c.End) - Math.Max(segStart, c.Start);
                 if (overlap > 0 && overlap / segLen >= 0.80)
-                    return c.Type;
+                    return c;
             }
         }
 
