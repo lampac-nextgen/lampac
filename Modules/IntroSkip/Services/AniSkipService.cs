@@ -1,0 +1,136 @@
+using IntroSkip.Models;
+using Newtonsoft.Json.Linq;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace IntroSkip.Services;
+
+public static class AniSkipService
+{
+    static readonly HttpClient Client = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(8)
+    };
+
+    public static async Task<int?> ResolveMalIdAsync(string showKey, string? tmdbId, string? imdbId, CancellationToken ct)
+    {
+        if (SkipStore.TryGetMalId(showKey, out int cached))
+            return cached;
+
+        try
+        {
+            string? url = null;
+            if (!string.IsNullOrWhiteSpace(tmdbId) && tmdbId != "0")
+                url = $"https://arm.haglund.dev/api/v2/themoviedb?id={Uri.EscapeDataString(tmdbId)}&include=myanimelist";
+            else if (!string.IsNullOrWhiteSpace(imdbId))
+                url = $"https://arm.haglund.dev/api/v2/imdb?id={Uri.EscapeDataString(imdbId)}&include=myanimelist";
+
+            if (url == null)
+                return null;
+
+            using var resp = await Client.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var token = JToken.Parse(body);
+
+            int? malId = null;
+            if (token is JArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    int? id = item["myanimelist"]?.Value<int?>();
+                    if (id > 0)
+                    {
+                        malId = id;
+                        break;
+                    }
+                }
+            }
+            else if (token is JObject obj)
+            {
+                int? id = obj["myanimelist"]?.Value<int?>();
+                if (id > 0)
+                    malId = id;
+            }
+
+            if (malId.HasValue)
+                SkipStore.SetMalId(showKey, malId.Value);
+
+            return malId;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static async Task<List<SkipInterval>> FetchSkipTimesAsync(int malId, int episode, double episodeLengthSeconds, CancellationToken ct)
+    {
+        var result = new List<SkipInterval>();
+        if (malId <= 0 || episode <= 0)
+            return result;
+
+        try
+        {
+            string epLen = episodeLengthSeconds > 0
+                ? episodeLengthSeconds.ToString("0.##", CultureInfo.InvariantCulture)
+                : "0";
+
+            string url = $"https://api.aniskip.com/v2/skip-times/{malId}/{episode}" +
+                         $"?types=op&types=mixed-op&types=ed&types=mixed-ed&types=recap&episodeLength={epLen}";
+
+            using var resp = await Client.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return result;
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var root = JObject.Parse(body);
+            if (root["found"]?.Value<bool>() != true)
+                return result;
+
+            if (root["results"] is not JArray arr)
+                return result;
+
+            foreach (var item in arr)
+            {
+                string rawType = (item["skipType"]?.Value<string>() ?? "").ToLowerInvariant();
+                string? normType = rawType switch
+                {
+                    "op" or "mixed-op" => "op",
+                    "ed" or "mixed-ed" => "ed",
+                    "recap" => "recap",
+                    _ => null
+                };
+                if (normType == null)
+                    continue;
+
+                var interval = item["interval"];
+                double start = interval?["startTime"]?.Value<double>() ?? -1;
+                double end = interval?["endTime"]?.Value<double>() ?? -1;
+                if (start < 0 || end <= start + 3)
+                    continue;
+
+                result.Add(new SkipInterval
+                {
+                    type = normType,
+                    start = Math.Round(start, 2),
+                    end = Math.Round(end, 2),
+                    source = "aniskip",
+                    confidence = 0.95
+                });
+            }
+        }
+        catch { }
+
+        return result;
+    }
+}

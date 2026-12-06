@@ -1,0 +1,378 @@
+using IntroSkip.Models;
+using Newtonsoft.Json;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace IntroSkip.Services;
+
+public static class SkipStore
+{
+    static readonly object FileLock = new();
+    static readonly ConcurrentDictionary<string, EpisodeSkipRecord> Records = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, EpisodeSourceRef> EpisodeRefs = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, ConcurrentDictionary<int, EpisodeSourceRef>> SeasonMap = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, string> UrlToEpisodeKey = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, string> UrlToClientUid = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, string> IpToClientUid = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, int> MalIdCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, ClientPref> ClientPrefs = new(StringComparer.OrdinalIgnoreCase);
+
+    static string? _recordsFile;
+    static string? _overridesFile;
+    static string? _clientPrefsFile;
+
+    public static void Initialize(IntroSkipConf conf)
+    {
+        string dir = string.IsNullOrWhiteSpace(conf.dataDir) ? "data/introskip" : conf.dataDir;
+        Directory.CreateDirectory(dir);
+        _recordsFile = Path.Combine(dir, "records.json");
+        _overridesFile = Path.Combine(dir, "overrides.json");
+        _clientPrefsFile = Path.Combine(dir, "client_prefs.json");
+        LoadRecords();
+        LoadClientPrefs();
+    }
+
+    public static void ApplyRuntimeOverrides(IntroSkipConf conf)
+    {
+        if (string.IsNullOrWhiteSpace(_overridesFile) || !File.Exists(_overridesFile))
+            return;
+
+        try
+        {
+            string raw = File.ReadAllText(_overridesFile);
+            if (!string.IsNullOrWhiteSpace(raw))
+                JsonConvert.PopulateObject(raw, conf);
+        }
+        catch { }
+    }
+
+    public static void SaveRuntimeOverrides(object patch)
+    {
+        if (string.IsNullOrWhiteSpace(_overridesFile))
+            return;
+
+        lock (FileLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_overridesFile);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                string tmp = _overridesFile + ".tmp";
+                File.WriteAllText(tmp, JsonConvert.SerializeObject(patch, Formatting.Indented));
+                File.Move(tmp, _overridesFile, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    static void LoadRecords()
+    {
+        if (string.IsNullOrWhiteSpace(_recordsFile) || !File.Exists(_recordsFile))
+            return;
+
+        lock (FileLock)
+        {
+            try
+            {
+                var list = JsonConvert.DeserializeObject<List<EpisodeSkipRecord>>(File.ReadAllText(_recordsFile));
+                if (list == null)
+                    return;
+
+                foreach (var rec in list)
+                {
+                    if (!string.IsNullOrWhiteSpace(rec.key))
+                        Records[rec.key] = rec;
+                }
+            }
+            catch { }
+        }
+    }
+
+    public static void SaveRecords()
+    {
+        if (string.IsNullOrWhiteSpace(_recordsFile))
+            return;
+
+        lock (FileLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_recordsFile);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                var snapshot = Records.Values
+                    .OrderByDescending(r => r.updatedAtUtc)
+                    .Take(5000)
+                    .ToList();
+
+                string tmp = _recordsFile + ".tmp";
+                File.WriteAllText(tmp, JsonConvert.SerializeObject(snapshot, Formatting.Indented));
+                File.Move(tmp, _recordsFile, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    public static string BuildShowKey(string? tmdbId, string? imdbId, string? title)
+    {
+        if (!string.IsNullOrWhiteSpace(tmdbId) && tmdbId != "0")
+            return $"tmdb:{tmdbId.Trim()}";
+        if (!string.IsNullOrWhiteSpace(imdbId))
+            return $"imdb:{imdbId.Trim().ToLowerInvariant()}";
+        return $"title:{(title ?? "unknown").Trim().ToLowerInvariant()}";
+    }
+
+    public static string BuildSeasonKey(string showKey, string plugin, string voice, int season)
+        => $"{showKey}|{plugin.Trim().ToLowerInvariant()}|{voice.Trim().ToLowerInvariant()}|s{season}";
+
+    public static string BuildEpisodeKey(string showKey, string plugin, string voice, int season, int episode)
+        => $"{BuildSeasonKey(showKey, plugin, voice, season)}|e{episode}";
+
+    public static EpisodeSkipRecord? GetRecord(string key)
+        => Records.TryGetValue(key, out var rec) ? rec : null;
+
+    public static IReadOnlyList<EpisodeSkipRecord> ListRecords()
+        => Records.Values.OrderByDescending(r => r.updatedAtUtc).ToList();
+
+    public static void UpsertRecord(EpisodeSkipRecord rec)
+    {
+        rec.updatedAtUtc = DateTime.UtcNow;
+        Records[rec.key] = rec;
+        SaveRecords();
+    }
+
+    public static bool DeleteRecord(string key)
+    {
+        bool removed = Records.TryRemove(key, out _);
+        if (removed)
+            SaveRecords();
+        return removed;
+    }
+
+    public static void ClearRecords()
+    {
+        Records.Clear();
+        SaveRecords();
+    }
+
+    public static void RegisterEpisodeSource(EpisodeSourceRef src)
+    {
+        if (string.IsNullOrWhiteSpace(src.key))
+            return;
+
+        src.seenAtUtc = DateTime.UtcNow;
+        EpisodeRefs.AddOrUpdate(src.key, src, (_, existing) =>
+        {
+            if (string.IsNullOrWhiteSpace(src.streamUrl))
+                src.streamUrl = existing.streamUrl;
+            if (string.IsNullOrWhiteSpace(src.callUrl))
+                src.callUrl = existing.callUrl;
+            if (string.IsNullOrWhiteSpace(src.cookieHeader))
+                src.cookieHeader = existing.cookieHeader;
+            if (string.IsNullOrWhiteSpace(src.tmdbId))
+                src.tmdbId = existing.tmdbId;
+            if (string.IsNullOrWhiteSpace(src.imdbId))
+                src.imdbId = existing.imdbId;
+            return src;
+        });
+
+        string seasonKey = BuildSeasonKey(src.showKey, src.plugin, src.voice, src.season);
+        var eps = SeasonMap.GetOrAdd(seasonKey, _ => new ConcurrentDictionary<int, EpisodeSourceRef>());
+        eps[src.episode] = EpisodeRefs[src.key];
+
+        if (!string.IsNullOrWhiteSpace(src.streamUrl))
+            BindUrl(src.streamUrl, src.key);
+    }
+
+    public static void BindUrl(string url, string episodeKey, string? clientUid = null)
+    {
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(episodeKey))
+            return;
+
+        string norm = NormalizeUrlKey(url);
+        if (!string.IsNullOrEmpty(norm))
+        {
+            UrlToEpisodeKey[norm] = episodeKey;
+            if (!string.IsNullOrWhiteSpace(clientUid))
+                UrlToClientUid[norm] = clientUid.Trim();
+        }
+
+        if (UrlToEpisodeKey.Count > 20000)
+        {
+            foreach (var k in UrlToEpisodeKey.Keys.Take(5000))
+                UrlToEpisodeKey.TryRemove(k, out _);
+        }
+        if (UrlToClientUid.Count > 20000)
+        {
+            foreach (var k in UrlToClientUid.Keys.Take(5000))
+                UrlToClientUid.TryRemove(k, out _);
+        }
+    }
+
+    public static void BindClientIp(string? ip, string? clientUid)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(clientUid))
+            return;
+        IpToClientUid[ip.Trim()] = clientUid.Trim();
+        if (IpToClientUid.Count > 2000)
+        {
+            foreach (var k in IpToClientUid.Keys.Take(400))
+                IpToClientUid.TryRemove(k, out _);
+        }
+    }
+
+    public static string? ResolveClientUidByUrlOrIp(string? url, string? ip)
+    {
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            string norm = NormalizeUrlKey(url);
+            if (!string.IsNullOrEmpty(norm) && UrlToClientUid.TryGetValue(norm, out var u))
+                return u;
+        }
+        if (!string.IsNullOrWhiteSpace(ip) && IpToClientUid.TryGetValue(ip.Trim(), out var ipUid))
+            return ipUid;
+        return null;
+    }
+
+    public static string? ResolveEpisodeKeyByUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+
+        string norm = NormalizeUrlKey(url);
+        return !string.IsNullOrEmpty(norm) && UrlToEpisodeKey.TryGetValue(norm, out var key) ? key : null;
+    }
+
+    public static EpisodeSourceRef? GetEpisodeSource(string episodeKey)
+        => EpisodeRefs.TryGetValue(episodeKey, out var src) ? src : null;
+
+    public static EpisodeSourceRef? FindNeighbor(EpisodeSourceRef current)
+    {
+        string seasonKey = BuildSeasonKey(current.showKey, current.plugin, current.voice, current.season);
+        if (!SeasonMap.TryGetValue(seasonKey, out var eps))
+            return null;
+
+        if (eps.TryGetValue(current.episode + 1, out var next))
+            return next;
+        if (eps.TryGetValue(current.episode - 1, out var prev))
+            return prev;
+
+        foreach (var kv in eps.OrderBy(k => Math.Abs(k.Key - current.episode)))
+        {
+            if (kv.Key != current.episode)
+                return kv.Value;
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<EpisodeSourceRef> GetSeasonEpisodes(string showKey, string plugin, string voice, int season)
+    {
+        string seasonKey = BuildSeasonKey(showKey, plugin, voice, season);
+        if (!SeasonMap.TryGetValue(seasonKey, out var eps))
+            return Array.Empty<EpisodeSourceRef>();
+
+        return eps.OrderBy(k => k.Key).Select(k => k.Value).ToList();
+    }
+
+    public static bool TryGetMalId(string showKey, out int malId)
+        => MalIdCache.TryGetValue(showKey, out malId);
+
+    public static void SetMalId(string showKey, int malId)
+    {
+        if (malId > 0)
+            MalIdCache[showKey] = malId;
+    }
+
+    public static ClientPref? GetClientPref(string? uid)
+        => !string.IsNullOrWhiteSpace(uid) && ClientPrefs.TryGetValue(uid.Trim(), out var pref) ? pref : null;
+
+    public static void SetClientPref(ClientPref pref)
+    {
+        if (string.IsNullOrWhiteSpace(pref.uid))
+            return;
+
+        pref.uid = pref.uid.Trim();
+        pref.updatedAtUtc = DateTime.UtcNow;
+        ClientPrefs[pref.uid] = pref;
+        SaveClientPrefs();
+    }
+
+    public static bool DeleteClientPref(string? uid)
+    {
+        if (string.IsNullOrWhiteSpace(uid))
+            return false;
+
+        bool removed = ClientPrefs.TryRemove(uid.Trim(), out _);
+        if (removed)
+            SaveClientPrefs();
+        return removed;
+    }
+
+    public static IntroSkipConf ResolveConfForClient(IntroSkipConf baseConf, string? uid)
+        => baseConf.WithClientPref(GetClientPref(uid));
+
+    static void LoadClientPrefs()
+    {
+        if (string.IsNullOrWhiteSpace(_clientPrefsFile) || !File.Exists(_clientPrefsFile))
+            return;
+
+        lock (FileLock)
+        {
+            try
+            {
+                var list = JsonConvert.DeserializeObject<List<ClientPref>>(File.ReadAllText(_clientPrefsFile));
+                if (list == null)
+                    return;
+
+                foreach (var p in list)
+                {
+                    if (!string.IsNullOrWhiteSpace(p.uid))
+                        ClientPrefs[p.uid] = p;
+                }
+            }
+            catch { }
+        }
+    }
+
+    static void SaveClientPrefs()
+    {
+        if (string.IsNullOrWhiteSpace(_clientPrefsFile))
+            return;
+
+        lock (FileLock)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_clientPrefsFile);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                var snapshot = ClientPrefs.Values
+                    .OrderByDescending(p => p.updatedAtUtc)
+                    .Take(500)
+                    .ToList();
+                string tmp = _clientPrefsFile + ".tmp";
+                File.WriteAllText(tmp, JsonConvert.SerializeObject(snapshot, Formatting.Indented));
+                File.Move(tmp, _clientPrefsFile, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    public static string NormalizeUrlKey(string url)
+    {
+        string s = url.Trim();
+        int orIdx = s.IndexOf(" or ", StringComparison.OrdinalIgnoreCase);
+        if (orIdx > 0)
+            s = s[..orIdx].Trim();
+        int hashIdx = s.IndexOf('#');
+        if (hashIdx > 0)
+            s = s[..hashIdx];
+        return s;
+    }
+}

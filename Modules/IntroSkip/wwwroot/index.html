@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IntroSkip — Lampac</title>
+  <link rel="stylesheet" href="/introskip/style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div>
+        <h1>IntroSkip</h1>
+        <p class="sub">Автоматический поиск и пропуск опенингов, эндингов и рекапов</p>
+      </div>
+      <div class="actions">
+        <button id="btnRefresh" class="btn">Обновить</button>
+        <button id="btnClear" class="btn danger">Очистить кэш</button>
+      </div>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <h2>Режим и нарезка</h2>
+        <div class="form">
+          <label class="row"><span>Включён</span><input type="checkbox" id="c_enable" /></label>
+          <label class="row">
+            <span>Режим</span>
+            <select id="c_mode">
+              <option value="both">both (маркеры + вырезка)</option>
+              <option value="cut">cut (только вырезка потока)</option>
+              <option value="markers">markers (только кнопка в Lampa)</option>
+              <option value="off">off (выключен)</option>
+            </select>
+          </label>
+          <label class="row">
+            <span>Переход при вырезке (оверлей)</span>
+            <select id="c_transitionStyle">
+              <option value="blur">blur (блюр-перемотка 2с + иконка ⏭)</option>
+              <option value="card">card (тёмная заглушка 2с + иконка ⏭)</option>
+              <option value="hard">hard (грубый мгновенный стык)</option>
+            </select>
+          </label>
+          <label class="row"><span>Длительность вставки (сек)</span><input type="number" step="0.5" min="1" max="4" id="c_transitionDurationSeconds" /></label>
+          <label class="row"><span>Резать HLS (.m3u8 + DISCONTINUITY)</span><input type="checkbox" id="c_cutHls" /></label>
+          <label class="row"><span>Резать MP4 (ffmpeg -c copy на диск)</span><input type="checkbox" id="c_cutMp4" /></label>
+          <label class="row"><span>Маркеры segments.skip для Lampa</span><input type="checkbox" id="c_injectSkipMarkers" /></label>
+          <label class="row"><span>Запас на границах (сек)</span><input type="number" step="0.5" min="0" max="10" id="c_boundaryPaddingSeconds" /></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Элементы и детекция</h2>
+        <div class="form">
+          <label class="row"><span>Пропускать Opening (OP)</span><input type="checkbox" id="c_skipOpening" /></label>
+          <label class="row"><span>Пропускать Ending (ED)</span><input type="checkbox" id="c_skipEnding" /></label>
+          <label class="row"><span>Пропускать Recap</span><input type="checkbox" id="c_skipRecap" /></label>
+          <label class="row"><span>Сохранять сцену после титров</span><input type="checkbox" id="c_leavePostCredits" /></label>
+          <label class="row"><span>Ждать анализ на 1-й серии</span><input type="checkbox" id="c_waitOnFirstPlay" /></label>
+          <label class="row"><span>Таймаут ожидания (сек)</span><input type="number" min="0" max="60" id="c_waitTimeoutSeconds" /></label>
+          <label class="row"><span>AniSkip API</span><input type="checkbox" id="c_useAniSkip" /></label>
+          <label class="row"><span>Аудио-фингерпринт (соседние серии)</span><input type="checkbox" id="c_useAudioFingerprint" /></label>
+          <label class="row"><span>Приоритет аудио над AniSkip</span><input type="checkbox" id="c_preferAudioOverAniSkip" /></label>
+          <label class="row"><span>Предзагрузка при открытии сезона</span><input type="checkbox" id="c_preAnalyzeOnSeasonOpen" /></label>
+          <label class="row"><span>Анализ следующих серий</span><input type="number" min="0" max="5" id="c_preAnalyzeNextEpisodes" /></label>
+        </div>
+        <div class="save-bar">
+          <button id="btnSaveConf" class="btn primary">Сохранить настройки</button>
+          <span id="saveMsg" class="muted"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="jobsCard" style="display:none">
+      <h2>Активные задачи анализа</h2>
+      <div id="jobsList" class="jobs"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Найденные интервалы (<span id="recCount">0</span>)</h2>
+        <input type="search" id="searchInput" placeholder="Фильтр по названию или плагину..." />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Сериал</th>
+              <th>S / E</th>
+              <th>Источник</th>
+              <th>Интервалы</th>
+              <th>Статус</th>
+              <th>Действия</th>
+            </tr>
+          </thead>
+          <tbody id="recBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script src="/introskip/app.js"></script>
+</body>
+</html>
