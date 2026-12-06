@@ -17,6 +17,15 @@ using System.Threading.Tasks;
 
 namespace SingBox.Services;
 
+internal sealed record UpstreamProxyTarget(
+    string Scheme,
+    string Host,
+    int Port,
+    string? Username,
+    string? Password,
+    bool IsExternal
+);
+
 internal static class SingBoxProcessManager
 {
     static readonly SemaphoreSlim _opLock = new(1, 1);
@@ -46,17 +55,28 @@ internal static class SingBoxProcessManager
     public static object GetStatus()
     {
         var conf = ModInit.conf;
+        var state = StateStore.State;
+        bool needsManaged = NeedsManagedProcess(conf, state);
+        bool hasExternal = !conf.manageProcess || state.profiles.Any(p => p.enabled && IsExternalProfile(p, conf));
+        string mode = !conf.manageProcess
+            ? "external"
+            : (needsManaged && hasExternal ? "hybrid" : (needsManaged ? "managed" : "standby"));
+
         return new
         {
             enabled = conf.enable,
-            running = IsRunning,
+            manageProcess = conf.manageProcess,
+            mode,
+            running = IsRunning || (!needsManaged && conf.enable && SmartRouterProxy.IsRunning),
+            processRunning = IsRunning,
             pid = IsRunning ? _process?.Id : null,
             binaryPath = _binaryPath,
             version = _version,
             inboundPort = conf.inboundPort > 0 ? conf.inboundPort : 10880,
             routerPort = conf.routerPort > 0 ? conf.routerPort : 10881,
             startedAt = _startedAt,
-            lastError = _lastError
+            lastError = _lastError,
+            keepalive = VpnKeepaliveService.GetStatus()
         };
     }
 
@@ -79,15 +99,121 @@ internal static class SingBoxProcessManager
         }
     }
 
-    public static WebProxy? CreateWebProxyForOutbound(string? outboundId)
+    public static bool IsExternalProfile(VpnProfile profile, SingBoxConf conf)
+    {
+        if (profile == null)
+            return false;
+
+        if (!conf.manageProcess || profile.external)
+            return true;
+
+        return false;
+    }
+
+    public static bool NeedsManagedProcess(SingBoxConf conf, SingBoxState state)
+    {
+        if (!conf.enable || !conf.manageProcess)
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(state.customConfigJson))
+            return true;
+
+        return state.profiles.Any(p => p.enabled && !p.external && p.outbound != null && !string.IsNullOrWhiteSpace(p.outbound.Value<string>("type")));
+    }
+
+    public static UpstreamProxyTarget? ResolveUpstream(string? outboundId)
     {
         if (string.IsNullOrWhiteSpace(outboundId) ||
             string.Equals(outboundId, "direct", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        int port = ModInit.conf.inboundPort > 0 ? ModInit.conf.inboundPort : 10880;
-        var cred = new NetworkCredential(outboundId.Trim(), SessionPassword);
-        return new WebProxy($"http://127.0.0.1:{port}", false, null, cred);
+        string id = outboundId.Trim();
+        var conf = ModInit.conf;
+        var state = StateStore.State;
+        var profile = state.profiles.FirstOrDefault(p => string.Equals(p.id, id, StringComparison.OrdinalIgnoreCase));
+
+        if (profile != null && IsExternalProfile(profile, conf))
+        {
+            var ob = profile.outbound;
+            string obType = (ob?.Value<string>("type") ?? profile.protocol ?? "").Trim().ToLowerInvariant();
+            string? server = ob?.Value<string>("server");
+            int port = ob?.Value<int?>("server_port") ?? 0;
+            bool hasTls = ob?["tls"]?["enabled"]?.Value<bool>() == true;
+            string? user = ob?.Value<string>("username");
+            string? pass = ob?.Value<string>("password");
+
+            if (!string.IsNullOrWhiteSpace(server) && port > 0 && !hasTls && obType is "socks" or "http")
+            {
+                string scheme = obType == "socks" ? "socks5" : "http";
+                if (string.IsNullOrEmpty(pass) && !string.IsNullOrEmpty(conf.externalPassword))
+                    pass = conf.externalPassword;
+                return new UpstreamProxyTarget(scheme, server.Trim(), port, user, pass, true);
+            }
+
+            var ext = ParseExternalInbound(conf, string.IsNullOrWhiteSpace(user) ? profile.id : user, pass);
+            if (ext != null)
+                return ext;
+        }
+
+        if (!conf.manageProcess)
+        {
+            var ext = ParseExternalInbound(conf, id, null);
+            if (ext != null)
+                return ext;
+        }
+
+        int inPort = conf.inboundPort > 0 ? conf.inboundPort : 10880;
+        return new UpstreamProxyTarget("http", "127.0.0.1", inPort, id, SessionPassword, false);
+    }
+
+    static UpstreamProxyTarget? ParseExternalInbound(SingBoxConf conf, string defaultUser, string? passwordOverride)
+    {
+        if (string.IsNullOrWhiteSpace(conf.externalInboundUrl))
+            return null;
+
+        if (!Uri.TryCreate(conf.externalInboundUrl.Trim(), UriKind.Absolute, out var u))
+            return null;
+
+        string scheme = u.Scheme.ToLowerInvariant() switch
+        {
+            "socks" or "socks5" or "socks5h" => "socks5",
+            "http" => "http",
+            _ => "socks5"
+        };
+
+        int port = u.Port > 0 ? u.Port : (scheme == "socks5" ? 1080 : 8080);
+        string? urlUser = null;
+        string? urlPass = null;
+        if (!string.IsNullOrEmpty(u.UserInfo))
+        {
+            string[] parts = u.UserInfo.Split(':', 2);
+            urlUser = Uri.UnescapeDataString(parts[0]);
+            if (parts.Length > 1)
+                urlPass = Uri.UnescapeDataString(parts[1]);
+        }
+
+        string? user = !string.IsNullOrWhiteSpace(defaultUser) ? defaultUser : urlUser;
+        string? pass = !string.IsNullOrEmpty(passwordOverride)
+            ? passwordOverride
+            : (!string.IsNullOrEmpty(conf.externalPassword) ? conf.externalPassword : urlPass);
+
+        return new UpstreamProxyTarget(scheme, u.Host, port, user, pass, true);
+    }
+
+    public static WebProxy? CreateWebProxyForOutbound(string? outboundId)
+    {
+        var target = ResolveUpstream(outboundId);
+        if (target == null)
+            return null;
+
+        var uri = $"{target.Scheme}://{target.Host}:{target.Port}";
+        if (!string.IsNullOrEmpty(target.Username) || !string.IsNullOrEmpty(target.Password))
+        {
+            var cred = new NetworkCredential(target.Username ?? "", target.Password ?? "");
+            return new WebProxy(uri, false, null, cred);
+        }
+
+        return new WebProxy(uri);
     }
 
     public static async Task<(bool ok, string? error)> ApplyAndRestartAsync(CancellationToken ct = default)
@@ -106,6 +232,17 @@ internal static class SingBoxProcessManager
             }
 
             var state = StateStore.SnapshotState();
+            if (!NeedsManagedProcess(conf, state))
+            {
+                StopUnlocked();
+                _lastError = null;
+                _startedAt ??= DateTimeOffset.UtcNow;
+                AppendLog(!conf.manageProcess
+                    ? $"external sing-box mode active ({SafeExternalHost(conf.externalInboundUrl)})"
+                    : "all enabled profiles are external; local sing-box process standby");
+                return (true, null);
+            }
+
             string configJson;
             try
             {
@@ -213,6 +350,15 @@ internal static class SingBoxProcessManager
         {
             try { p.Dispose(); } catch { }
         }
+    }
+
+    static string SafeExternalHost(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "per-profile";
+        return Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var u)
+            ? $"{u.Scheme}://{u.Host}:{u.Port}"
+            : "configured";
     }
 
     static int TryExitCode(Process p)

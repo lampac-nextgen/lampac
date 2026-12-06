@@ -540,6 +540,39 @@ internal static class SmartDomainRouter
         return next;
     }
 
+    public static int FailoverFromOutbound(string failedOutboundId, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(failedOutboundId))
+            return 0;
+
+        int affected = 0;
+        var bindings = StateStore.GetBindings();
+        foreach (var b in bindings)
+        {
+            if (b.pinnedManually)
+                continue;
+
+            if (string.Equals(b.activeOutboundId, failedOutboundId, StringComparison.OrdinalIgnoreCase))
+            {
+                ReportFailure(b.domain, failedOutboundId, reason);
+                affected++;
+            }
+        }
+        return affected;
+    }
+
+    public static void ClearOutboundCooldowns(string outboundId)
+    {
+        if (string.IsNullOrWhiteSpace(outboundId))
+            return;
+
+        foreach (var b in StateStore.GetBindings())
+        {
+            if (b.cooldowns != null && b.cooldowns.Remove(outboundId))
+                StateStore.UpsertBinding(b);
+        }
+    }
+
     public static void ReportLiveResponse(string url, string? outboundId, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
     {
         if (string.IsNullOrWhiteSpace(outboundId))
@@ -711,11 +744,35 @@ internal static class SmartDomainRouter
 
     static bool IsBypassDomain(string domain, SmartRoutingPolicy policy)
     {
-        if (IPAddress.TryParse(domain, out var ip) && IPAddress.IsLoopback(ip))
+        if (IPAddress.TryParse(domain, out var ip) && IsPrivateOrLoopback(ip))
             return true;
 
         return policy.bypassDomains != null &&
             policy.bypassDomains.Any(b => DomainMatches(domain, b));
+    }
+
+    static bool IsPrivateOrLoopback(IPAddress ip)
+    {
+        if (IPAddress.IsLoopback(ip))
+            return true;
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            byte[] b = ip.GetAddressBytes();
+            return b[0] == 10 ||
+                b[0] == 127 ||
+                (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                (b[0] == 192 && b[1] == 168) ||
+                (b[0] == 169 && b[1] == 254);
+        }
+
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            byte[] b = ip.GetAddressBytes();
+            return ip.IsIPv6LinkLocal || (b[0] & 0xFE) == 0xFC;
+        }
+
+        return false;
     }
 
     public static string ExtractHost(string url)

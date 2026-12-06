@@ -129,6 +129,32 @@
               <button id="btn-run-probe" class="btn btn-primary">Проверить все VPN</button>
             </div>
             <div id="probe-preview"></div>
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+            <div class="row">
+              <h3 style="margin-right:auto">Keepalive и авто-перезапуск VPN</h3>
+              <button id="btn-keepalive-check" class="btn btn-sm">Проверить сейчас</button>
+            </div>
+            <label class="check"><input id="ka-enable" type="checkbox" /> Включить фоновый keepalive и failover</label>
+            <label class="check"><input id="ka-restart" type="checkbox" /> Перезапускать локальный <code>sing-box</code> при падении всех VPN</label>
+            <div class="row">
+              <div class="field" style="flex:1">
+                <label>Интервал (сек)</label>
+                <input id="ka-interval" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>Порог сбоев</label>
+                <input id="ka-threshold" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>WG keepalive (сек)</label>
+                <input id="ka-wg" type="number" class="input" />
+              </div>
+            </div>
+            <div class="field">
+              <label>URL проверки живости</label>
+              <input id="ka-url" class="input mono" />
+            </div>
+            <div id="ka-meta" style="font-size:12px;color:var(--muted)"></div>
           </div>
         </div>
 

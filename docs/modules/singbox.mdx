@@ -64,11 +64,15 @@ keywords: ["SingBox", "sing-box", "VPN", "VLESS", "Reality", "Hysteria2", "WireG
 | Параметр | По умолчанию | Описание |
 | --- | --- | --- |
 | `enable` | `false` | Включает запуск `sing-box`, локального smart-router прокси и перехватчиков |
+| `manageProcess` | `true` | Запускать локальный процесс `sing-box`. Установите `false`, чтобы переиспользовать внешний `sing-box` / SOCKS5-шлюз |
+| `externalInboundUrl` | `""` | Адрес внешнего SOCKS5/HTTP inbound (например `socks5://vpn-socks:1080`) для маршрутизации по `auth_user` без запуска локального `sing-box` |
+| `externalPassword` | `""` | Общий пароль для `auth_user` на внешнем inbound (не хранится в `state.json` и не отдаётся в API) |
 | `binaryPath` | `""` | Явный путь к бинарнику `sing-box`. Если пусто — ищется в `data/singbox/` и `PATH` |
 | `autoDownload` | `true` | Автоматически скачать официальный релиз `SagerNet/sing-box` при отсутствии бинарника |
 | `releaseVersion` | `"latest"` | Тег релиза GitHub (например, `v1.11.4` или `latest`) |
 | `inboundPort` | `10880` | Локальный `mixed` порт `sing-box` (только `127.0.0.1`) |
 | `routerPort` | `10881` | Локальный HTTP/CONNECT порт умного роутера с автоматическим retry |
+| `clashApiPort` | `0` | Опциональный локальный порт Clash API (`127.0.0.1:<port>`) для управляемого `sing-box` |
 | `interceptHttp` | `true` | Маршрутизация исходящих HTTP-запросов Lampac через правила и умный режим |
 | `interceptStreamProxy` | `true` | Автоматическая привязка видеопотоков (`streamproxy` + `useproxystream`) для правил с `proxyStreams: true` |
 | `registerGlobalProxies` | `true` | Регистрировать `singbox:smart` и `singbox:<id>` в `CoreInit.conf.globalproxy` |
@@ -99,4 +103,12 @@ keywords: ["SingBox", "sing-box", "VPN", "VLESS", "Reality", "Hysteria2", "WireG
 | `POST` | `/singbox/api/bindings/pin` | Ручное закрепление домена за конкретным VPN |
 | `PUT` | `/singbox/api/config/custom` | Сохранение или сброс raw override `sing-box` `config.json` |
 | `POST` | `/singbox/api/process/restart` | Перезапуск процесса `sing-box` |
+| `POST` | `/singbox/api/keepalive/check` | Немедленный запуск keepalive-проверки всех VPN и failover |
 | `GET` | `/singbox/api/logs` | Хвост логов процесса и умного роутера |
+
+## Поддержание жизни VPN (`keepalive`) и переиспользование внешнего `sing-box`
+
+- **WireGuard keepalive:** при парсинге `wg://` и генерации `config.json` автоматически выставляется `persistent_keepalive_interval: 15` (настраивается в `state.keepalive.wireguardKeepaliveSeconds`), чтобы провайдеры не закрывали простаивающие туннели.
+- **Фоновый watchdog:** раз в `intervalSeconds` (по умолчанию 30 с) опрашивает все включённые VPN через `probeUrl` (по умолчанию `http://connectivitycheck.gstatic.com/generate_204`) или `clashApiUrl`. После `failThreshold` (по умолчанию 2) подряд неудач проактивно переводит все привязанные к этому VPN домены на резервный узел из `availableOutbounds[]`. При восстановлении снимает cooldown.
+- **Авто-перезапуск:** в управляемом режиме (`manageProcess: true`) автоматически перезапускает `sing-box` (с `restartBackoffSeconds`), если процесс аварийно завершился или все управляемые VPN перестали отвечать.
+- **Внешний `sing-box`:** при `manageProcess: false` и заданном `externalInboundUrl` (например `socks5://vpn-socks.downloads.svc.cluster.local:1080`) модуль подключается к существующему шлюзу напрямую по SOCKS5 (RFC 1928/1929 с удалённым DNS) и не скачивает/не запускает второй `sing-box`.

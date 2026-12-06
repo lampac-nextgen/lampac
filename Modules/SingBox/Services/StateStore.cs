@@ -206,6 +206,14 @@ internal static class StateStore
         state.smart.denyStatusCodes ??= new List<int>();
         state.smart.denyHeaders ??= new List<HeaderDenyRule>();
         state.smart.bypassDomains ??= new List<string>();
+        state.keepalive ??= new KeepalivePolicy();
+        if (string.IsNullOrWhiteSpace(state.keepalive.probeUrl))
+            state.keepalive.probeUrl = "http://connectivitycheck.gstatic.com/generate_204";
+        state.keepalive.intervalSeconds = Math.Clamp(state.keepalive.intervalSeconds, 10, 3600);
+        state.keepalive.timeoutMs = Math.Clamp(state.keepalive.timeoutMs, 1000, 30000);
+        state.keepalive.failThreshold = Math.Clamp(state.keepalive.failThreshold, 1, 20);
+        state.keepalive.restartBackoffSeconds = Math.Clamp(state.keepalive.restartBackoffSeconds, 5, 3600);
+        state.keepalive.wireguardKeepaliveSeconds = Math.Clamp(state.keepalive.wireguardKeepaliveSeconds, 0, 300);
         state.canvas ??= new Dictionary<string, CanvasNodePos>(StringComparer.OrdinalIgnoreCase);
 
         var usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "direct", "block", "smart" };

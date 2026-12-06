@@ -393,6 +393,10 @@ internal static class UriOutboundParser
         if (int.TryParse(q["mtu"], out int mtu) && mtu > 0)
             ob["mtu"] = mtu;
 
+        int keepalive = int.TryParse(FirstNonEmpty(q["keepalive"], q["persistent_keepalive"]), out int ka) && ka >= 0 ? ka : 15;
+        if (keepalive > 0)
+            ob["persistent_keepalive_interval"] = keepalive;
+
         string? reserved = q["reserved"];
         if (!string.IsNullOrWhiteSpace(reserved))
         {

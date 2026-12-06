@@ -108,10 +108,28 @@ public class SingBoxController : BaseController
             generated = $"// invalid config: {ex.Message}";
         }
 
+        var safeConf = new
+        {
+            ModInit.conf.enable,
+            ModInit.conf.manageProcess,
+            externalInboundUrl = ScrubUrlCredentials(ModInit.conf.externalInboundUrl),
+            hasExternalPassword = !string.IsNullOrEmpty(ModInit.conf.externalPassword),
+            ModInit.conf.binaryPath,
+            ModInit.conf.autoDownload,
+            ModInit.conf.releaseVersion,
+            ModInit.conf.inboundPort,
+            ModInit.conf.routerPort,
+            ModInit.conf.clashApiPort,
+            ModInit.conf.interceptHttp,
+            ModInit.conf.interceptStreamProxy,
+            ModInit.conf.registerGlobalProxies,
+            ModInit.conf.logLevel
+        };
+
         return JsonOk(new
         {
             status = SingBoxProcessManager.GetStatus(),
-            conf = ModInit.conf,
+            conf = safeConf,
             state,
             bindings = StateStore.GetBindings(),
             providers = DiscoverLampacProviders(),
@@ -417,6 +435,23 @@ public class SingBoxController : BaseController
     {
         (bool ok, string? error) = await SingBoxProcessManager.ApplyAndRestartAsync(ct).ConfigureAwait(false);
         return JsonOk(new { ok, error, status = SingBoxProcessManager.GetStatus() });
+    }
+
+    [HttpPost]
+    [Route("/singbox/api/keepalive/check")]
+    public async Task<ActionResult> CheckKeepalive(CancellationToken ct)
+    {
+        var result = await VpnKeepaliveService.RunCheckNowAsync(ct).ConfigureAwait(false);
+        return JsonOk(new { ok = true, result, state = StateStore.SnapshotState(), bindings = StateStore.GetBindings() });
+    }
+
+    static string ScrubUrlCredentials(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "";
+        return Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var u)
+            ? $"{u.Scheme}://{u.Host}:{u.Port}"
+            : "";
     }
 
     [HttpGet]

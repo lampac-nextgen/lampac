@@ -17,7 +17,7 @@ internal static class SingBoxConfigBuilder
         }
 
         var enabledProfiles = state.profiles
-            .Where(p => p.enabled && p.outbound != null && !string.IsNullOrWhiteSpace(p.outbound.Value<string>("type")))
+            .Where(p => p.enabled && !p.external && p.outbound != null && !string.IsNullOrWhiteSpace(p.outbound.Value<string>("type")))
             .OrderBy(p => p.priority)
             .ThenBy(p => p.id, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -33,6 +33,8 @@ internal static class SingBoxConfigBuilder
             new JObject { ["auth_user"] = new JArray("direct"), ["outbound"] = "direct" }
         };
 
+        int wgKeepalive = state.keepalive?.wireguardKeepaliveSeconds ?? 15;
+
         foreach (var profile in enabledProfiles)
         {
             users.Add(new JObject
@@ -43,6 +45,24 @@ internal static class SingBoxConfigBuilder
 
             var ob = (JObject)profile.outbound.DeepClone();
             ob["tag"] = profile.id;
+
+            string? obType = ob.Value<string>("type");
+            if (wgKeepalive > 0 && string.Equals(obType, "wireguard", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ob["peers"] is JArray peers && peers.Count > 0)
+                {
+                    foreach (var peer in peers.OfType<JObject>())
+                    {
+                        if (peer["persistent_keepalive_interval"] == null)
+                            peer["persistent_keepalive_interval"] = wgKeepalive;
+                    }
+                }
+                else if (ob["persistent_keepalive_interval"] == null)
+                {
+                    ob["persistent_keepalive_interval"] = wgKeepalive;
+                }
+            }
+
             outbounds.Add(ob);
 
             rules.Add(new JObject
@@ -80,6 +100,17 @@ internal static class SingBoxConfigBuilder
                 ["final"] = "direct"
             }
         };
+
+        if (conf.clashApiPort > 0)
+        {
+            root["experimental"] = new JObject
+            {
+                ["clash_api"] = new JObject
+                {
+                    ["external_controller"] = $"127.0.0.1:{conf.clashApiPort}"
+                }
+            };
+        }
 
         return root.ToString(Formatting.Indented);
     }

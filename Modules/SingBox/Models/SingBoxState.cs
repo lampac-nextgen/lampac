@@ -12,6 +12,8 @@ public class SingBoxState
 
     public SmartRoutingPolicy smart { get; set; } = new();
 
+    public KeepalivePolicy keepalive { get; set; } = new();
+
     public string? customConfigJson { get; set; }
 
     public Dictionary<string, CanvasNodePos> canvas { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -24,6 +26,8 @@ public class VpnProfile
     public string name { get; set; } = "";
 
     public bool enabled { get; set; } = true;
+
+    public bool external { get; set; } = false;
 
     public int priority { get; set; } = 100;
 
@@ -42,6 +46,8 @@ public class VpnProfile
     public string? lastError { get; set; }
 
     public DateTimeOffset? lastTestedAt { get; set; }
+
+    public int consecutiveFailures { get; set; }
 }
 
 public class RouteRule
@@ -112,6 +118,27 @@ public class SmartRoutingPolicy
         "127.0.0.1",
         "::1"
     };
+}
+
+public class KeepalivePolicy
+{
+    public bool enable { get; set; } = true;
+
+    public int intervalSeconds { get; set; } = 30;
+
+    public string probeUrl { get; set; } = "http://connectivitycheck.gstatic.com/generate_204";
+
+    public int timeoutMs { get; set; } = 5000;
+
+    public int failThreshold { get; set; } = 2;
+
+    public bool restartProcessOnAllFailed { get; set; } = true;
+
+    public int restartBackoffSeconds { get; set; } = 30;
+
+    public int wireguardKeepaliveSeconds { get; set; } = 15;
+
+    public string? clashApiUrl { get; set; }
 }
 
 public class HeaderDenyRule

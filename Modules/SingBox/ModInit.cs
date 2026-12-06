@@ -39,6 +39,7 @@ public class ModInit : IModuleLoaded
         EventListener.HttpResponse -= OnHttpResponse;
         EventListener.HostStreamProxy -= OnHostStreamProxy;
 
+        VpnKeepaliveService.Stop();
         SmartRouterProxy.Stop();
         SingBoxProcessManager.Shutdown();
     }
@@ -48,11 +49,15 @@ public class ModInit : IModuleLoaded
         conf = ModuleInvoke.Init("SingBox", new SingBoxConf
         {
             enable = false,
+            manageProcess = true,
+            externalInboundUrl = "",
+            externalPassword = "",
             binaryPath = "",
             autoDownload = true,
             releaseVersion = "latest",
             inboundPort = 10880,
             routerPort = 10881,
+            clashApiPort = 0,
             interceptHttp = true,
             interceptStreamProxy = true,
             registerGlobalProxies = true,
@@ -65,9 +70,11 @@ public class ModInit : IModuleLoaded
         {
             SmartRouterProxy.Start(conf.routerPort > 0 ? conf.routerPort : 10881);
             _ = SingBoxProcessManager.ApplyAndRestartAsync();
+            VpnKeepaliveService.Start();
         }
         else
         {
+            VpnKeepaliveService.Stop();
             SmartRouterProxy.Stop();
         }
     }
@@ -94,10 +101,14 @@ public class ModInit : IModuleLoaded
 
         foreach (var profile in state.profiles.Where(p => p.enabled))
         {
+            bool isExt = SingBoxProcessManager.IsExternalProfile(profile, conf);
+            string proxyUrl = isExt
+                ? $"http://out/{profile.id}:{secret}@127.0.0.1:{routerPort}"
+                : $"http://{profile.id}:{secret}@127.0.0.1:{inPort}";
             kept.Add(new ProxySettings
             {
                 name = $"singbox:{profile.id}",
-                list = [$"http://{profile.id}:{secret}@127.0.0.1:{inPort}"]
+                list = [proxyUrl]
             });
         }
 

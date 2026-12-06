@@ -6,6 +6,12 @@ public class SingBoxConf : ModuleBaseConf
 {
     public bool enable { get; set; }
 
+    public bool manageProcess { get; set; } = true;
+
+    public string externalInboundUrl { get; set; } = "";
+
+    public string externalPassword { get; set; } = "";
+
     public string binaryPath { get; set; } = "";
 
     public bool autoDownload { get; set; } = true;
@@ -15,6 +21,8 @@ public class SingBoxConf : ModuleBaseConf
     public int inboundPort { get; set; } = 10880;
 
     public int routerPort { get; set; } = 10881;
+
+    public int clashApiPort { get; set; } = 0;
 
     public bool interceptHttp { get; set; } = true;
 

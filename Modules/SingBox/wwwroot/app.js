@@ -76,9 +76,16 @@
     var dot = document.getElementById('status-dot');
     var pill = document.getElementById('status-pill');
     dot.className = 'brand-dot' + (statusInfo.running ? ' on' : '');
-    pill.textContent = statusInfo.running
-      ? ('Running · PID ' + statusInfo.pid + ' · :' + statusInfo.inboundPort + '/:' + statusInfo.routerPort)
-      : (statusInfo.lastError ? ('Stopped: ' + statusInfo.lastError) : 'Stopped');
+    if (statusInfo.running) {
+      var modeLabel = statusInfo.mode === 'external'
+        ? 'External sing-box'
+        : (statusInfo.processRunning ? ('PID ' + statusInfo.pid) : (statusInfo.mode || 'Standby'));
+      var ka = statusInfo.keepalive || {};
+      var kaLabel = ka.enabled ? (' · KA ' + (ka.unhealthy && ka.unhealthy.length ? (ka.unhealthy.length + ' down') : 'ok')) : '';
+      pill.textContent = modeLabel + ' · :' + statusInfo.routerPort + kaLabel;
+    } else {
+      pill.textContent = statusInfo.lastError ? ('Stopped: ' + statusInfo.lastError) : 'Stopped';
+    }
   }
 
   // === Visual Flow Graph (n8n-style) ===
@@ -581,6 +588,24 @@
     document.getElementById('sm-headers').value = (s.denyHeaders || []).map(function(h){
       return h.contains ? (h.name + ': ' + h.contains) : h.name;
     }).join('\n');
+
+    var k = appState.keepalive || {};
+    document.getElementById('ka-enable').checked = k.enable !== false;
+    document.getElementById('ka-restart').checked = k.restartProcessOnAllFailed !== false;
+    document.getElementById('ka-interval').value = k.intervalSeconds || 30;
+    document.getElementById('ka-threshold').value = k.failThreshold || 2;
+    document.getElementById('ka-wg').value = k.wireguardKeepaliveSeconds != null ? k.wireguardKeepaliveSeconds : 15;
+    document.getElementById('ka-url').value = k.probeUrl || 'http://connectivitycheck.gstatic.com/generate_204';
+
+    var kaStatus = (statusInfo && statusInfo.keepalive) || {};
+    var kaMeta = document.getElementById('ka-meta');
+    if (kaMeta) {
+      var parts = ['Проверок: ' + (kaStatus.totalChecks || 0), 'Авто-рестартов: ' + (kaStatus.autoRestarts || 0)];
+      if (kaStatus.unhealthy && kaStatus.unhealthy.length) {
+        parts.push('Упали: ' + kaStatus.unhealthy.map(function(u){ return u.id + ' (' + u.consecutiveFailures + 'x)'; }).join(', '));
+      }
+      kaMeta.textContent = parts.join(' · ');
+    }
   }
 
   function readSmartPolicyFromForm() {
@@ -600,6 +625,15 @@
       var i = t.indexOf(':');
       return i > 0 ? { name: t.slice(0, i).trim(), contains: t.slice(i + 1).trim() } : { name: t, contains: '' };
     }).filter(Boolean);
+
+    appState.keepalive = appState.keepalive || {};
+    appState.keepalive.enable = document.getElementById('ka-enable').checked;
+    appState.keepalive.restartProcessOnAllFailed = document.getElementById('ka-restart').checked;
+    appState.keepalive.intervalSeconds = Number(document.getElementById('ka-interval').value) || 30;
+    appState.keepalive.failThreshold = Number(document.getElementById('ka-threshold').value) || 2;
+    appState.keepalive.wireguardKeepaliveSeconds = Number(document.getElementById('ka-wg').value);
+    if (isNaN(appState.keepalive.wireguardKeepaliveSeconds)) appState.keepalive.wireguardKeepaliveSeconds = 15;
+    appState.keepalive.probeUrl = document.getElementById('ka-url').value.trim() || 'http://connectivitycheck.gstatic.com/generate_204';
   }
 
   function renderProbeChips(probes) {
@@ -678,6 +712,21 @@
   // Buttons wiring
   document.getElementById('btn-save-all').addEventListener('click', saveFullState);
   document.getElementById('btn-auto-layout').addEventListener('click', autoLayout);
+  var kaBtn = document.getElementById('btn-keepalive-check');
+  if (kaBtn) {
+    kaBtn.addEventListener('click', async function(){
+      kaBtn.disabled = true;
+      try {
+        await api('/singbox/api/keepalive/check', 'POST', {});
+        toast('Keepalive-проверка выполнена');
+        await loadOverview();
+      } catch (e) {
+        toast('Ошибка keepalive: ' + e.message, true);
+      } finally {
+        kaBtn.disabled = false;
+      }
+    });
+  }
   document.getElementById('btn-zoom-in').addEventListener('click', function(){ zoom = Math.min(1.8, zoom + 0.15); applyStageTransform(); });
   document.getElementById('btn-zoom-out').addEventListener('click', function(){ zoom = Math.max(0.45, zoom - 0.15); applyStageTransform(); });
   document.getElementById('btn-zoom-reset').addEventListener('click', function(){ zoom = 1; panX = 24; panY = 24; applyStageTransform(); });
