@@ -422,7 +422,7 @@ internal static class SmartDomainRouter
                 {
                     available = false;
                     softBlocked404 = true;
-                    reason = $"geo-404: status {r.StatusCode} while other outbounds returned 2xx/3xx";
+                    reason = $"soft-block: status {r.StatusCode} while other outbounds returned 2xx/3xx";
                 }
                 else
                 {
@@ -481,9 +481,6 @@ internal static class SmartDomainRouter
         int statusCode,
         IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
     {
-        if (policy.denyStatusCodes != null && policy.denyStatusCodes.Contains(statusCode))
-            return (ProbeClass.Denied, $"denied status {statusCode}");
-
         if (policy.denyHeaders != null && policy.denyHeaders.Count > 0)
         {
             foreach (var h in headers)
@@ -511,8 +508,11 @@ internal static class SmartDomainRouter
         if (statusCode is >= 200 and < 400)
             return (ProbeClass.Ok, null);
 
-        if (statusCode is 404 or 410)
+        if (statusCode is 401 or 404 or 405 or 410)
             return (ProbeClass.NotFound, $"status {statusCode}");
+
+        if (policy.denyStatusCodes != null && policy.denyStatusCodes.Contains(statusCode))
+            return (ProbeClass.Denied, $"denied status {statusCode}");
 
         return (ProbeClass.Failed, $"status {statusCode}");
     }
