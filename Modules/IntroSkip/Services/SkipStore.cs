@@ -18,6 +18,7 @@ public static class SkipStore
     static readonly ConcurrentDictionary<string, string> UrlToClientUid = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, string> IpToClientUid = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, int> MalIdCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, (string? tmdbId, string? imdbId)> TitleMetaCache = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, ClientPref> ClientPrefs = new(StringComparer.OrdinalIgnoreCase);
 
     static string? _recordsFile;
@@ -85,7 +86,12 @@ public static class SkipStore
                 foreach (var rec in list)
                 {
                     if (!string.IsNullOrWhiteSpace(rec.key))
+                    {
                         Records[rec.key] = rec;
+                        RememberTitleMeta(rec.title, rec.tmdbId, rec.imdbId);
+                        if (rec.malId > 0 && !string.IsNullOrWhiteSpace(rec.showKey))
+                            MalIdCache[rec.showKey] = rec.malId.Value;
+                    }
                 }
             }
             catch { }
@@ -188,7 +194,48 @@ public static class SkipStore
         eps[src.episode] = EpisodeRefs[src.key];
 
         if (!string.IsNullOrWhiteSpace(src.streamUrl))
-            BindUrl(src.streamUrl, src.key);
+            BindUrl(src.streamUrl, src.key, src.clientUid);
+
+        RememberTitleMeta(src.title, src.tmdbId, src.imdbId);
+    }
+
+    public static void RememberTitleMeta(string? title, string? tmdbId, string? imdbId)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return;
+        string cleanTmdb = !string.IsNullOrWhiteSpace(tmdbId) && tmdbId != "0" ? tmdbId.Trim() : "";
+        string cleanImdb = !string.IsNullOrWhiteSpace(imdbId) ? imdbId.Trim() : "";
+        if (string.IsNullOrEmpty(cleanTmdb) && string.IsNullOrEmpty(cleanImdb))
+            return;
+
+        string key = NormalizeTitleKey(title);
+        if (string.IsNullOrEmpty(key))
+            return;
+
+        TitleMetaCache.AddOrUpdate(
+            key,
+            (string.IsNullOrEmpty(cleanTmdb) ? null : cleanTmdb, string.IsNullOrEmpty(cleanImdb) ? null : cleanImdb),
+            (_, old) => (
+                !string.IsNullOrEmpty(cleanTmdb) ? cleanTmdb : old.tmdbId,
+                !string.IsNullOrEmpty(cleanImdb) ? cleanImdb : old.imdbId
+            ));
+    }
+
+    public static (string? tmdbId, string? imdbId) LookupTitleMeta(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return (null, null);
+        string key = NormalizeTitleKey(title);
+        return !string.IsNullOrEmpty(key) && TitleMetaCache.TryGetValue(key, out var meta) ? meta : (null, null);
+    }
+
+    static string NormalizeTitleKey(string title)
+    {
+        string t = title.Trim().ToLowerInvariant();
+        int paren = t.LastIndexOf('(');
+        if (paren > 2 && t.EndsWith("серия)", StringComparison.OrdinalIgnoreCase))
+            t = t[..paren].Trim();
+        return t;
     }
 
     public static void BindUrl(string url, string episodeKey, string? clientUid = null)

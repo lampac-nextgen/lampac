@@ -66,7 +66,16 @@ public static class PlaybackHookService
     public static ActionResult? OnOnlineContentTpl(EventOnlineTpl e)
     {
         var baseConf = ModInit.conf;
-        if (!baseConf.enable || e?.httpContext == null || e.tpl is not EpisodeTpl etpl || etpl.IsEmpty)
+        if (!baseConf.enable || e?.httpContext == null)
+            return null;
+
+        var query = e.httpContext.Request.Query;
+        string? rawTmdbId = query["id"].FirstOrDefault();
+        string? rawImdbId = query["imdb_id"].FirstOrDefault();
+        string? rawTitle = query["title"].FirstOrDefault() ?? query["original_title"].FirstOrDefault();
+        SkipStore.RememberTitleMeta(rawTitle, rawTmdbId, rawImdbId);
+
+        if (e.tpl is not EpisodeTpl etpl || etpl.IsEmpty)
             return null;
 
         string? clientUid = ResolveClientUid(e.httpContext);
@@ -81,10 +90,10 @@ public static class PlaybackHookService
         if (!IsPluginAllowed(plugin, conf))
             return null;
 
-        var query = e.httpContext.Request.Query;
-        string? tmdbId = query["id"].FirstOrDefault();
-        string? imdbId = query["imdb_id"].FirstOrDefault();
-        string? title = query["title"].FirstOrDefault() ?? query["original_title"].FirstOrDefault();
+        var cachedMeta = SkipStore.LookupTitleMeta(rawTitle);
+        string? tmdbId = !string.IsNullOrWhiteSpace(rawTmdbId) && rawTmdbId != "0" ? rawTmdbId : cachedMeta.tmdbId;
+        string? imdbId = !string.IsNullOrWhiteSpace(rawImdbId) ? rawImdbId : cachedMeta.imdbId;
+        string? title = rawTitle;
         bool isAnime = query["anime"].FirstOrDefault() == "1" ||
                        string.Equals(query["original_language"].FirstOrDefault(), "ja", StringComparison.OrdinalIgnoreCase);
         string showKey = SkipStore.BuildShowKey(tmdbId, imdbId, title);
@@ -142,32 +151,25 @@ public static class PlaybackHookService
             if (firstEp == null)
                 firstEp = src;
 
-            if (conf.ShouldInjectMarkers)
+            IngestProviderSegments(src, ep.segments);
+
+            bool willCut = conf.ShouldCutStream && (ep.method == "call" || IsProxiedUrl(ep.url));
+            if (willCut)
+            {
+                if (ep.segments != null && ep.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
+                {
+                    var stripped = StripSkipSegments(ep.segments);
+                    etpl.data[i] = CloneEpisodeWithSegments(ep, stripped);
+                }
+            }
+            else if (conf.ShouldInjectMarkers)
             {
                 var rec = SkipStore.GetRecord(epKey);
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
                 {
                     var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, conf);
                     if (mergedSegments != null)
-                    {
-                        etpl.data[i] = new EpisodeDto(
-                            ep.method,
-                            ep.url,
-                            ep.stream,
-                            ep.headers,
-                            ep.quality,
-                            ep.subtitles,
-                            ep.subtitles_call,
-                            ep.s,
-                            ep.e,
-                            ep.details,
-                            ep.name,
-                            ep.title,
-                            ep.hls_manifest_timeout,
-                            ep.vast,
-                            mergedSegments
-                        );
-                    }
+                        etpl.data[i] = CloneEpisodeWithSegments(ep, mergedSegments);
                 }
             }
         }
@@ -241,9 +243,20 @@ public static class PlaybackHookService
         {
             src.streamUrl = e.video.url;
             BindEpisodeUrls(e.video.url, e.video.quality, src.key, clientUid);
+            IngestProviderSegments(src, e.video.segments);
             IntroAnalyzerService.EnqueueUpcoming(src, conf);
 
-            if (conf.ShouldInjectMarkers)
+            bool willCut = conf.ShouldCutStream && IsProxiedUrl(e.video.url);
+            if (willCut)
+            {
+                if (e.video.segments != null && e.video.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
+                {
+                    var stripped = StripSkipSegments(e.video.segments);
+                    var updated = CloneVideoWithSegments(e.video, stripped);
+                    return JsonSerializer.Serialize(updated, VideoJsonContext.Default.VideoDto);
+                }
+            }
+            else if (conf.ShouldInjectMarkers)
             {
                 var rec = SkipStore.GetRecord(src.key);
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
@@ -251,18 +264,7 @@ public static class PlaybackHookService
                     var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, conf);
                     if (mergedSegments != null)
                     {
-                        var updated = new VideoDto(
-                            e.video.title,
-                            e.video.method,
-                            e.video.url,
-                            e.video.headers,
-                            e.video.quality,
-                            e.video.subtitles,
-                            e.video.subtitles_call,
-                            e.video.hls_manifest_timeout,
-                            e.video.vast,
-                            mergedSegments
-                        );
+                        var updated = CloneVideoWithSegments(e.video, mergedSegments);
                         return JsonSerializer.Serialize(updated, VideoJsonContext.Default.VideoDto);
                     }
                 }
@@ -519,6 +521,78 @@ public static class PlaybackHookService
                 foreach (var alt in SplitOrLinks(dec.uri))
                     SkipStore.BindUrl(alt, epKey, clientUid);
             }
+        }
+    }
+
+    static bool IsProxiedUrl(string? url)
+        => !string.IsNullOrWhiteSpace(url) && url.Contains("/proxy/", StringComparison.OrdinalIgnoreCase);
+
+    static EpisodeDto CloneEpisodeWithSegments(EpisodeDto ep, Dictionary<string, IReadOnlyList<SegmentDto>>? segments)
+        => new(
+            ep.method, ep.url, ep.stream, ep.headers, ep.quality, ep.subtitles,
+            ep.subtitles_call, ep.s, ep.e, ep.details, ep.name, ep.title,
+            ep.hls_manifest_timeout, ep.vast, segments);
+
+    static VideoDto CloneVideoWithSegments(VideoDto v, Dictionary<string, IReadOnlyList<SegmentDto>>? segments)
+        => new(
+            v.title, v.method, v.url, v.headers, v.quality, v.subtitles,
+            v.subtitles_call, v.hls_manifest_timeout, v.vast, segments);
+
+    static Dictionary<string, IReadOnlyList<SegmentDto>> StripSkipSegments(Dictionary<string, IReadOnlyList<SegmentDto>> existing)
+        => new()
+        {
+            ["ad"] = existing.TryGetValue("ad", out var ads) && ads != null ? ads : new List<SegmentDto>(),
+            ["skip"] = new List<SegmentDto>()
+        };
+
+    static void IngestProviderSegments(EpisodeSourceRef src, Dictionary<string, IReadOnlyList<SegmentDto>>? segments)
+    {
+        if (segments == null || !segments.TryGetValue("skip", out var skips) || skips == null || skips.Count == 0)
+            return;
+
+        var rec = SkipStore.GetRecord(src.key);
+        if (rec != null && rec.status == "manual")
+            return;
+
+        rec ??= new EpisodeSkipRecord
+        {
+            key = src.key,
+            showKey = src.showKey,
+            title = src.title,
+            plugin = src.plugin,
+            voice = src.voice,
+            season = src.season,
+            episode = src.episode,
+            tmdbId = src.tmdbId,
+            imdbId = src.imdbId
+        };
+
+        bool changed = false;
+        foreach (var seg in skips)
+        {
+            if (seg.end <= seg.start + 5)
+                continue;
+            bool overlaps = rec.intervals.Any(iv => Math.Min(iv.end, seg.end) - Math.Max(iv.start, seg.start) > 10);
+            if (overlaps)
+                continue;
+
+            string type = seg.start >= 600 ? "ed" : "op";
+            rec.intervals.Add(new SkipInterval
+            {
+                type = type,
+                start = seg.start,
+                end = seg.end,
+                source = "provider",
+                confidence = 0.9
+            });
+            changed = true;
+        }
+
+        if (changed)
+        {
+            rec.intervals = rec.intervals.OrderBy(i => i.start).ToList();
+            rec.status = "ready";
+            SkipStore.UpsertRecord(rec);
         }
     }
 

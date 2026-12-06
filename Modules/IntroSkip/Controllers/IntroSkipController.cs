@@ -54,6 +54,7 @@ public class IntroSkipClientController : BaseController
             return NotFound();
 
         Response.Headers["Cache-Control"] = "public, max-age=3600";
+        Response.Headers["Access-Control-Allow-Origin"] = "*";
         Response.Headers["PX-IntroSkip-Bumper"] = $"{SkipBumperService.NormalizeStyle(style)}:{SkipBumperService.NormalizeType(type)}";
         return PhysicalFile(Path.GetFullPath(filePath), "video/mp2t", enableRangeProcessing: true);
     }
@@ -74,7 +75,8 @@ public class IntroSkipClientController : BaseController
         {
             uid = resolvedUid,
             enabled = effectiveEnabled,
-            serverEnabled
+            serverEnabled,
+            showUiToggle = ModInit.conf.showUiToggle
         }, JsonSettings), "application/json; charset=utf-8");
     }
 
@@ -166,6 +168,7 @@ public class IntroSkipController : BaseController
 
         var c = ModInit.conf;
         if (patch.enable.HasValue) c.enable = patch.enable.Value;
+        if (patch.showUiToggle.HasValue) c.showUiToggle = patch.showUiToggle.Value;
         if (!string.IsNullOrWhiteSpace(patch.mode) && patch.mode is "off" or "markers" or "cut" or "both") c.mode = patch.mode;
         if (!string.IsNullOrWhiteSpace(patch.transitionStyle) && patch.transitionStyle is "hard" or "card" or "blur") c.transitionStyle = patch.transitionStyle;
         if (patch.transitionDurationSeconds.HasValue) c.transitionDurationSeconds = Math.Clamp(patch.transitionDurationSeconds.Value, 1.0, 4.0);
@@ -309,6 +312,7 @@ public class IntroSkipController : BaseController
     class ConfigPatch
     {
         public bool? enable { get; set; }
+        public bool? showUiToggle { get; set; }
         public string? mode { get; set; }
         public string? transitionStyle { get; set; }
         public double? transitionDurationSeconds { get; set; }

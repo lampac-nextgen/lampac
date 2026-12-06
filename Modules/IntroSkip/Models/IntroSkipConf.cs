@@ -6,6 +6,8 @@ public class IntroSkipConf
 {
     public bool enable { get; set; } = false;
 
+    public bool showUiToggle { get; set; } = true;
+
     public string mode { get; set; } = "both";
 
     public string transitionStyle { get; set; } = "card";
