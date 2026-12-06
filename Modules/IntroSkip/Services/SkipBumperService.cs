@@ -75,7 +75,7 @@ public static class SkipBumperService
         double dur = ClampDuration(conf);
         int durMs = (int)Math.Round(dur * 1000);
         string dir = EnsureCacheDir(conf);
-        string outPath = Path.Combine(dir, $"card_{normType}_{durMs}.ts");
+        string outPath = Path.Combine(dir, $"card_v2_{normType}_{durMs}.ts");
 
         if (File.Exists(outPath) && new FileInfo(outPath).Length > 1024)
             return Task.FromResult<string?>(outPath);
@@ -92,7 +92,7 @@ public static class SkipBumperService
         double dur = ClampDuration(conf);
         int durMs = (int)Math.Round(dur * 1000);
         string dir = EnsureCacheDir(conf);
-        string outPath = Path.Combine(dir, $"blur_{id}_{durMs}.ts");
+        string outPath = Path.Combine(dir, $"blur_v2_{id}_{durMs}.ts");
 
         if (File.Exists(outPath) && new FileInfo(outPath).Length > 1024)
             return Task.FromResult<string?>(outPath);
@@ -108,7 +108,7 @@ public static class SkipBumperService
         int durMs = (int)Math.Round(dur * 1000);
         string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{inputFile}|{normType}|{seekSeconds:0.##}|{durMs}"))).ToLowerInvariant()[..16];
         string dir = EnsureCacheDir(conf);
-        string outPath = Path.Combine(dir, $"blurf_{hash}.ts");
+        string outPath = Path.Combine(dir, $"blurf_v2_{hash}.ts");
 
         if (File.Exists(outPath) && new FileInfo(outPath).Length > 1024)
             return Task.FromResult<string?>(outPath);
@@ -159,10 +159,10 @@ public static class SkipBumperService
             var args = new List<string>
             {
                 "-y", "-v", "error", "-nostdin",
-                "-f", "lavfi", "-i", $"color=c=#0b1020:s=640x360:r=24:d={durStr}",
+                "-f", "lavfi", "-i", $"color=c=#0a0c12:s=1280x720:r=24:d={durStr}",
                 "-loop", "1", "-t", durStr, "-i", overlayPng,
                 "-f", "lavfi", "-t", durStr, "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                "-filter_complex", $"[0:v][1:v]overlay=(W-w)/2:(H-h)/2:format=auto,fade=t=in:st=0:d=0.2,fade=t=out:st={fadeOutStart}:d=0.25[v]",
+                "-filter_complex", $"[1:v]scale=-2:108:flags=lanczos[ico];[0:v][ico]overlay=(W-w)/2:(H-h)/2:format=auto,fade=t=in:st=0:d=0.2,fade=t=out:st={fadeOutStart}:d=0.25[v]",
                 "-map", "[v]", "-map", "2:a",
                 "-c:v", "libx264", "-preset", "ultrafast", "-tune", "stillimage", "-crf", "24",
                 "-pix_fmt", "yuv420p", "-g", "24",
@@ -244,15 +244,22 @@ public static class SkipBumperService
                 args.Add("-ss");
                 args.Add(seekSeconds.ToString("0.###", CultureInfo.InvariantCulture));
             }
+            string filterComplex =
+                $"[0:v]setpts=0.25*(PTS-STARTPTS),fps=24,scale=trunc(iw/2)*2:trunc(ih/2)*2,split=2[ref][small];" +
+                $"[small]scale=max(64\\,trunc(iw/4/2)*2):max(36\\,trunc(ih/4/2)*2):flags=fast_bilinear,boxblur=6:2[bl];" +
+                $"[bl][ref]scale2ref=w=iw:h=ih:flags=bilinear[bg][ref2];[ref2]nullsink;" +
+                $"[bg]drawbox=x=0:y=0:w=iw:h=ih:color=black@0.38:t=fill,tpad=stop_mode=clone:stop_duration={durStr},trim=duration={durStr},setpts=PTS-STARTPTS[dark];" +
+                $"[1:v][dark]scale2ref=w=max(24\\,trunc(oh*mdar/2)*2):h=max(16\\,trunc(ih*0.14/2)*2):flags=lanczos[ico][dark2];" +
+                $"[dark2][ico]overlay=(W-w)/2:(H-h)/2:format=auto,fade=t=in:st=0:d=0.18,fade=t=out:st={fadeOutStart}:d=0.22[v]";
+
             args.AddRange(new[]
             {
                 "-t", srcReadDur, "-i", input,
                 "-loop", "1", "-t", durStr, "-i", overlayPng,
                 "-f", "lavfi", "-t", durStr, "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
-                "-filter_complex",
-                $"[0:v]setpts=0.25*(PTS-STARTPTS),fps=24,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2:color=#0b1020,boxblur=10:2,eq=brightness=-0.12:saturation=0.85,tpad=stop_mode=clone:stop_duration={durStr},trim=duration={durStr},setpts=PTS-STARTPTS[bg];[bg][1:v]overlay=(W-w)/2:(H-h)/2:format=auto,fade=t=in:st=0:d=0.18,fade=t=out:st={fadeOutStart}:d=0.22[v]",
+                "-filter_complex", filterComplex,
                 "-map", "[v]", "-map", "2:a",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
                 "-pix_fmt", "yuv420p", "-g", "24",
                 "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2",
                 "-t", durStr, "-f", "mpegts", tmpPath
@@ -324,7 +331,7 @@ public static class SkipBumperService
     {
         string normType = NormalizeType(type);
         string dir = EnsureCacheDir(conf);
-        string path = Path.Combine(dir, $"overlay_{normType}.png");
+        string path = Path.Combine(dir, $"overlay_v2_{normType}.png");
         if (OverlayPngCache.TryGetValue(path, out var cached) && File.Exists(cached))
             return cached;
 
@@ -342,22 +349,12 @@ public static class SkipBumperService
 
     public static byte[] BuildOverlayPng(string type)
     {
-        const int w = 220;
-        const int h = 116;
+        const int w = 240;
+        const int h = 140;
         byte[] rgba = new byte[w * h * 4];
-
-        (byte r1, byte g1, byte b1, byte r2, byte g2, byte b2) = NormalizeType(type) switch
-        {
-            "ed" => ((byte)245, (byte)158, (byte)11, (byte)251, (byte)113, (byte)133),
-            "recap" => ((byte)16, (byte)185, (byte)129, (byte)56, (byte)189, (byte)248),
-            _ => ((byte)129, (byte)140, (byte)248, (byte)56, (byte)189, (byte)248)
-        };
 
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float pillHalfW = 94f;
-        float pillHalfH = 44f;
-        float pillR = 24f;
 
         for (int y = 0; y < h; y++)
         {
@@ -365,44 +362,23 @@ public static class SkipBumperService
             {
                 float px = x + 0.5f;
                 float py = y + 0.5f;
-                float tGrad = Math.Clamp((px - (cx - pillHalfW)) / (2f * pillHalfW), 0f, 1f);
-                float ar = r1 + (r2 - r1) * tGrad;
-                float ag = g1 + (g2 - g1) * tGrad;
-                float ab = b1 + (b2 - b1) * tGrad;
 
-                float dPill = SdRoundedBox(px - cx, py - cy, pillHalfW, pillHalfH, pillR);
+                float dIcon = SdSkipIcon(px, py, cx, cy);
+                float dShadow = SdSkipIcon(px, py - 2.5f, cx, cy);
 
                 float outR = 0, outG = 0, outB = 0, outA = 0;
 
-                if (dPill < 10f && dPill > 0f)
+                if (dShadow < 10f)
                 {
-                    float glow = (1f - dPill / 10f);
-                    glow *= glow * 0.28f;
-                    BlendOver(ref outR, ref outG, ref outB, ref outA, ar, ag, ab, glow);
+                    float s = Math.Clamp(1f - Math.Max(0f, dShadow) / 10f, 0f, 1f);
+                    float shadowAlpha = s * s * 0.32f;
+                    if (shadowAlpha > 0f)
+                        BlendOver(ref outR, ref outG, ref outB, ref outA, 0f, 0f, 0f, shadowAlpha);
                 }
 
-                float fillAlpha = SmoothStep(0.8f, -0.8f, dPill) * 0.82f;
-                if (fillAlpha > 0f)
-                    BlendOver(ref outR, ref outG, ref outB, ref outA, 12f, 17f, 30f, fillAlpha);
-
-                float borderAlpha = SmoothStep(1.6f, 0.2f, Math.Abs(dPill + 0.6f)) * 0.72f;
-                if (borderAlpha > 0f)
-                    BlendOver(ref outR, ref outG, ref outB, ref outA, ar, ag, ab, borderAlpha);
-
-                float dBar = SdRoundedBox(px - cx, py - (cy + 27f), 54f, 2.2f, 2.2f);
-                float barAlpha = SmoothStep(0.8f, -0.8f, dBar) * 0.90f;
-                if (barAlpha > 0f)
-                    BlendOver(ref outR, ref outG, ref outB, ref outA, ar, ag, ab, barAlpha);
-
-                float iconY = cy - 5f;
-                float dTri1 = SdRightTriangle(px, py, cx - 34f, iconY - 16f, cx - 8f, iconY, cx - 34f, iconY + 16f);
-                float dTri2 = SdRightTriangle(px, py, cx - 6f, iconY - 16f, cx + 20f, iconY, cx - 6f, iconY + 16f);
-                float dSkipBar = SdRoundedBox(px - (cx + 28f), py - iconY, 4.0f, 16f, 2.2f);
-                float dIcon = Math.Min(Math.Min(dTri1, dTri2), dSkipBar);
-
-                float iconAlpha = SmoothStep(0.9f, -0.7f, dIcon);
+                float iconAlpha = SmoothStep(1.0f, -0.8f, dIcon) * 0.80f;
                 if (iconAlpha > 0f)
-                    BlendOver(ref outR, ref outG, ref outB, ref outA, 248f, 250f, 252f, iconAlpha);
+                    BlendOver(ref outR, ref outG, ref outB, ref outA, 255f, 255f, 255f, iconAlpha);
 
                 int idx = (y * w + x) * 4;
                 rgba[idx] = (byte)Math.Clamp(Math.Round(outR), 0, 255);
@@ -413,6 +389,17 @@ public static class SkipBumperService
         }
 
         return EncodePngRgba(w, h, rgba);
+    }
+
+    static float SdSkipIcon(float px, float py, float cx, float cy)
+    {
+        float halfH = 42f;
+        float triW = 60f;
+        float r = 4f;
+        float dTri1 = SdRightTriangle(px, py, cx - 78f, cy - halfH, cx - 78f + triW, cy, cx - 78f, cy + halfH) - r;
+        float dTri2 = SdRightTriangle(px, py, cx - 12f, cy - halfH, cx - 12f + triW, cy, cx - 12f, cy + halfH) - r;
+        float dBar = SdRoundedBox(px - (cx + 68f), py - cy, 8.5f, halfH + r, 5f);
+        return Math.Min(Math.Min(dTri1, dTri2), dBar);
     }
 
     static void BlendOver(ref float dstR, ref float dstG, ref float dstB, ref float dstA, float srcR, float srcG, float srcB, float srcA)
