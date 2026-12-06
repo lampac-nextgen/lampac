@@ -6,17 +6,27 @@
 
   var API_BASE = '{localhost}';
   var TOKEN = '{token}';
-  var STORAGE_KEY = 'lampac_introskip_enabled_v1';
+  var LAMPA_SKIP_KEY = 'player_segments_skip';
+
+  function readLampaAutoSkip() {
+    try {
+      return Lampa.Storage.get(LAMPA_SKIP_KEY, 'auto') !== 'user';
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function writeLampaAutoSkip(enabled) {
+    try {
+      Lampa.Storage.set(LAMPA_SKIP_KEY, enabled ? 'auto' : 'user');
+    } catch (e) {}
+  }
 
   var state = {
-    enabled: true,
-    serverEnabled: true
+    enabled: readLampaAutoSkip(),
+    serverEnabled: true,
+    showUiToggle: true
   };
-
-  try {
-    var cached = Lampa.Storage.get(STORAGE_KEY, null);
-    if (typeof cached === 'boolean') state.enabled = cached;
-  } catch (e) {}
 
   function getUid() {
     var uid = Lampa.Storage.get('lampac_unic_id', '');
@@ -58,6 +68,10 @@
   }
 
   function refreshAllButtons() {
+    if (!state.serverEnabled || !state.showUiToggle) {
+      $('.introskip-mode-btn').remove();
+      return;
+    }
     $('.introskip-mode-btn').each(function () {
       renderButtonContent($(this));
     });
@@ -65,10 +79,40 @@
 
   function applyServerPayload(json) {
     if (!json || typeof json !== 'object') return;
-    if (typeof json.enabled === 'boolean') state.enabled = json.enabled;
     if (typeof json.serverEnabled === 'boolean') state.serverEnabled = json.serverEnabled;
-    try { Lampa.Storage.set(STORAGE_KEY, state.enabled); } catch (e) {}
+    if (typeof json.showUiToggle === 'boolean') state.showUiToggle = json.showUiToggle;
+    if (typeof json.enabled === 'boolean') {
+      state.enabled = json.enabled;
+      writeLampaAutoSkip(state.enabled);
+    }
     refreshAllButtons();
+    if (state.serverEnabled && state.showUiToggle) scheduleInject();
+  }
+
+  function syncToServer(enabled, showToast) {
+    var net = new Lampa.Reguest();
+    net.native(
+      account(API_BASE + '/introskip/api/client-pref'),
+      function (resp) {
+        try {
+          var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
+          applyServerPayload(json);
+          if (showToast) {
+            notify(state.enabled ? 'Интро: автопропуск' : 'Интро: кнопка в плеере');
+          }
+        } catch (e) {}
+      },
+      function () {
+        if (showToast) notify('IntroSkip: не удалось сохранить на сервере');
+      },
+      JSON.stringify({ uid: getUid(), enabled: enabled }),
+      {
+        dataType: 'json',
+        type: 'POST',
+        timeout: 10000,
+        headers: { 'Content-Type': 'application/json' }
+      }
+    );
   }
 
   function fetchPref() {
@@ -78,7 +122,17 @@
       function (resp) {
         try {
           var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
-          applyServerPayload(json);
+          if (json && typeof json === 'object') {
+            if (typeof json.serverEnabled === 'boolean') state.serverEnabled = json.serverEnabled;
+            if (typeof json.showUiToggle === 'boolean') state.showUiToggle = json.showUiToggle;
+            var localEnabled = readLampaAutoSkip();
+            state.enabled = localEnabled;
+            if (typeof json.enabled === 'boolean' && json.enabled !== localEnabled) {
+              syncToServer(localEnabled, false);
+            }
+            refreshAllButtons();
+            if (state.serverEnabled && state.showUiToggle) scheduleInject();
+          }
         } catch (e) {}
       },
       function () {}
@@ -93,34 +147,13 @@
 
     var next = !state.enabled;
     state.enabled = next;
-    try { Lampa.Storage.set(STORAGE_KEY, next); } catch (e) {}
+    writeLampaAutoSkip(next);
     refreshAllButtons();
-
-    var net = new Lampa.Reguest();
-    net.native(
-      account(API_BASE + '/introskip/api/client-pref'),
-      function (resp) {
-        try {
-          var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
-          applyServerPayload(json);
-          notify(state.enabled ? 'Автопропуск: включён' : 'Автопропуск: выключен (кнопка в плеере активна)');
-        } catch (e) {}
-      },
-      function () {
-        notify('IntroSkip: не удалось сохранить на сервере');
-      },
-      JSON.stringify({ uid: getUid(), enabled: next }),
-      {
-        dataType: 'json',
-        type: 'POST',
-        timeout: 10000,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    );
+    syncToServer(next, true);
   }
 
   function injectFilterButton(container) {
-    if (!state.serverEnabled) return;
+    if (!state.serverEnabled || !state.showUiToggle) return;
     var $root = container ? $(container) : $('.activity--active');
     if (!$root.length) return;
 
@@ -172,6 +205,31 @@
 
   function start() {
     fetchPref();
+
+    if (Lampa.Storage && Lampa.Storage.listener && Lampa.Storage.listener.follow) {
+      Lampa.Storage.listener.follow('change', function (e) {
+        if (e && e.name === LAMPA_SKIP_KEY) {
+          var next = readLampaAutoSkip();
+          if (next !== state.enabled) {
+            state.enabled = next;
+            refreshAllButtons();
+            syncToServer(next, false);
+          }
+        }
+      });
+    }
+
+    if (Lampa.Player && Lampa.Player.listener && Lampa.Player.listener.follow) {
+      Lampa.Player.listener.follow('create', function (e) {
+        if (!e || !e.data) return;
+        var url = String(e.data.url || '');
+        if (state.enabled && url.indexOf('/proxy/') !== -1) {
+          if (e.data.segments && Array.isArray(e.data.segments.skip)) {
+            e.data.segments.skip = [];
+          }
+        }
+      });
+    }
 
     if (Lampa.Listener && Lampa.Listener.follow) {
       Lampa.Listener.follow('activity', function (e) {
