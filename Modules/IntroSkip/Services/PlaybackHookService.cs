@@ -117,11 +117,27 @@ public static class PlaybackHookService
                 streamUrl = ep.method == "play" ? ep.url : null,
                 callUrl = ep.method == "call" ? ep.url : null,
                 cookieHeader = cookieHeader,
+                clientUid = clientUid,
                 hostBase = hostBase
             };
 
             SkipStore.RegisterEpisodeSource(src);
             BindEpisodeUrls(ep.url, ep.quality, epKey, clientUid);
+            if (ep.method == "call")
+            {
+                if (!string.IsNullOrWhiteSpace(ep.url))
+                {
+                    string callKey = SkipStore.NormalizeCallKey(ep.url);
+                    if (!string.IsNullOrEmpty(callKey))
+                        SkipStore.BindUrl(callKey, epKey, clientUid);
+                }
+                if (!string.IsNullOrWhiteSpace(ep.stream))
+                {
+                    string streamCallKey = SkipStore.NormalizeCallKey(ep.stream);
+                    if (!string.IsNullOrEmpty(streamCallKey))
+                        SkipStore.BindUrl(streamCallKey, epKey, clientUid);
+                }
+            }
 
             if (firstEp == null)
                 firstEp = src;
@@ -182,7 +198,9 @@ public static class PlaybackHookService
         if (!IsPluginAllowed(plugin, conf))
             return null;
 
-        string? epKey = SkipStore.ResolveEpisodeKeyByUrl(e.video.url);
+        string callKey = SkipStore.NormalizeCallKey(path + req.QueryString.Value);
+        string? epKey = (!string.IsNullOrEmpty(callKey) ? SkipStore.ResolveEpisodeKeyByUrl(callKey) : null)
+                        ?? SkipStore.ResolveEpisodeKeyByUrl(e.video.url);
         EpisodeSourceRef? src = epKey != null ? SkipStore.GetEpisodeSource(epKey) : null;
 
         if (src == null)
@@ -212,6 +230,7 @@ public static class PlaybackHookService
                     isAnime = q["anime"].FirstOrDefault() == "1",
                     method = "play",
                     streamUrl = e.video.url,
+                    clientUid = clientUid,
                     hostBase = CoreInit.Host(e.httpContext)
                 };
                 SkipStore.RegisterEpisodeSource(src);
@@ -326,8 +345,8 @@ public static class PlaybackHookService
         IntroSkipConf conf)
     {
         var ct = e.httpContext.RequestAborted;
-        string targetUri = PickFirstOrLink(e.decryptLink.uri);
-        if (string.IsNullOrEmpty(targetUri))
+        var candidateUris = SplitOrLinks(e.decryptLink.uri);
+        if (candidateUris.Count == 0)
             return true;
 
         var client = FriendlyHttp.MessageClient(
@@ -338,39 +357,50 @@ public static class PlaybackHookService
 
         try
         {
-            Uri currentUri = new Uri(targetUri);
+            Uri currentUri = new Uri(candidateUris[0]);
             string? playlistText = null;
             string? upstreamContentType = null;
 
-            for (int hop = 0; hop < 5; hop++)
+            foreach (var cand in candidateUris)
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                ApplyDecryptHeaders(req, e.decryptLink.headers);
-
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(25));
-
-                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-
-                if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
-                {
-                    var loc = resp.Headers.Location;
-                    currentUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                if (!Uri.TryCreate(cand, UriKind.Absolute, out currentUri!))
                     continue;
+
+                bool gotPlaylist = false;
+                for (int hop = 0; hop < 5; hop++)
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                    ApplyDecryptHeaders(req, e.decryptLink.headers);
+
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts.CancelAfter(TimeSpan.FromSeconds(25));
+
+                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+
+                    if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
+                    {
+                        var loc = resp.Headers.Location;
+                        currentUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                        continue;
+                    }
+
+                    if (!resp.IsSuccessStatusCode)
+                        break;
+
+                    upstreamContentType = resp.Content?.Headers?.ContentType?.MediaType;
+                    if (upstreamContentType != null &&
+                        (upstreamContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                         upstreamContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                         upstreamContentType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase)))
+                        return true;
+
+                    playlistText = await resp.Content!.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                    gotPlaylist = !string.IsNullOrEmpty(playlistText) && playlistText.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase);
+                    break;
                 }
 
-                if (!resp.IsSuccessStatusCode)
-                    return true;
-
-                upstreamContentType = resp.Content?.Headers?.ContentType?.MediaType;
-                if (upstreamContentType != null &&
-                    (upstreamContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
-                     upstreamContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
-                     upstreamContentType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase)))
-                    return true;
-
-                playlistText = await resp.Content!.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-                break;
+                if (gotPlaylist)
+                    break;
             }
 
             if (string.IsNullOrEmpty(playlistText) || !playlistText.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase))
@@ -484,7 +514,11 @@ public static class PlaybackHookService
             string token = relPath.Length > 7 ? relPath[7..] : "";
             var dec = ProxyLink.Decrypt(token.AsSpan(), null);
             if (!string.IsNullOrWhiteSpace(dec?.uri))
+            {
                 SkipStore.BindUrl(dec.uri, epKey, clientUid);
+                foreach (var alt in SplitOrLinks(dec.uri))
+                    SkipStore.BindUrl(alt, epKey, clientUid);
+            }
         }
     }
 
@@ -527,12 +561,17 @@ public static class PlaybackHookService
         return result;
     }
 
-    static string PickFirstOrLink(string uri)
+    static List<string> SplitOrLinks(string? uri)
     {
+        var list = new List<string>();
         if (string.IsNullOrWhiteSpace(uri))
-            return "";
-        int idx = uri.IndexOf(" or ", StringComparison.OrdinalIgnoreCase);
-        return idx > 0 ? uri[..idx].Trim() : uri.Trim();
+            return list;
+        foreach (var part in uri.Split(" or ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!string.IsNullOrWhiteSpace(part))
+                list.Add(part);
+        }
+        return list;
     }
 
     static void ApplyDecryptHeaders(HttpRequestMessage req, IReadOnlyList<HeadersModel>? headers)

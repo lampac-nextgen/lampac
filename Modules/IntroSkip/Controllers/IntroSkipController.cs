@@ -67,23 +67,14 @@ public class IntroSkipClientController : BaseController
             : PlaybackHookService.ResolveClientUid(HttpContext);
 
         var pref = SkipStore.GetClientPref(resolvedUid);
-        var effective = SkipStore.ResolveConfForClient(ModInit.conf, resolvedUid);
+        bool serverEnabled = ModInit.conf.enable && ModInit.conf.mode != "off";
+        bool effectiveEnabled = serverEnabled && (pref?.enabled ?? true);
 
         return Content(JsonConvert.SerializeObject(new
         {
             uid = resolvedUid,
-            isCustom = pref != null,
-            mode = effective.mode,
-            transitionStyle = SkipBumperService.NormalizeStyle(effective.transitionStyle),
-            skipOpening = effective.skipOpening,
-            skipEnding = effective.skipEnding,
-            serverDefault = new
-            {
-                mode = ModInit.conf.mode,
-                transitionStyle = SkipBumperService.NormalizeStyle(ModInit.conf.transitionStyle),
-                skipOpening = ModInit.conf.skipOpening,
-                skipEnding = ModInit.conf.skipEnding
-            }
+            enabled = effectiveEnabled,
+            serverEnabled
         }, JsonSettings), "application/json; charset=utf-8");
     }
 
@@ -109,22 +100,12 @@ public class IntroSkipClientController : BaseController
         string? clientIp = HttpContext.Features.Get<Shared.Models.Base.RequestModel>()?.IP ?? HttpContext.Connection.RemoteIpAddress?.ToString();
         SkipStore.BindClientIp(clientIp, resolvedUid);
 
-        if (patch?.reset == true)
+        if (patch?.enabled.HasValue == true)
         {
-            SkipStore.DeleteClientPref(resolvedUid);
-        }
-        else if (patch != null)
-        {
-            var cur = SkipStore.GetClientPref(resolvedUid) ?? new ClientPref { uid = resolvedUid };
-            if (!string.IsNullOrWhiteSpace(patch.mode) && patch.mode is "off" or "markers" or "cut" or "both")
-                cur.mode = patch.mode;
-            if (!string.IsNullOrWhiteSpace(patch.transitionStyle) && patch.transitionStyle is "hard" or "card" or "blur")
-                cur.transitionStyle = patch.transitionStyle;
-            if (patch.skipOpening.HasValue)
-                cur.skipOpening = patch.skipOpening.Value;
-            if (patch.skipEnding.HasValue)
-                cur.skipEnding = patch.skipEnding.Value;
-            SkipStore.SetClientPref(cur);
+            if (patch.enabled.Value)
+                SkipStore.DeleteClientPref(resolvedUid);
+            else
+                SkipStore.SetClientPref(new ClientPref { uid = resolvedUid, enabled = false });
         }
 
         return GetClientPref(resolvedUid);
@@ -133,11 +114,7 @@ public class IntroSkipClientController : BaseController
     class ClientPrefPatch
     {
         public string? uid { get; set; }
-        public bool? reset { get; set; }
-        public string? mode { get; set; }
-        public string? transitionStyle { get; set; }
-        public bool? skipOpening { get; set; }
-        public bool? skipEnding { get; set; }
+        public bool? enabled { get; set; }
     }
 }
 

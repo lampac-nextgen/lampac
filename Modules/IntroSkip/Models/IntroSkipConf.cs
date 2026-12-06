@@ -82,18 +82,13 @@ public class IntroSkipConf
 
     public IntroSkipConf WithClientPref(ClientPref? pref)
     {
-        if (pref == null)
+        if (pref == null || pref.enabled)
             return this;
 
         var clone = (IntroSkipConf)MemberwiseClone();
-        if (!string.IsNullOrWhiteSpace(pref.mode))
-            clone.mode = pref.mode;
-        if (!string.IsNullOrWhiteSpace(pref.transitionStyle))
-            clone.transitionStyle = pref.transitionStyle;
-        if (pref.skipOpening.HasValue)
-            clone.skipOpening = pref.skipOpening.Value;
-        if (pref.skipEnding.HasValue)
-            clone.skipEnding = pref.skipEnding.Value;
+        clone.cutHls = false;
+        clone.cutMp4 = false;
+        clone.mode = clone.injectSkipMarkers ? "markers" : "off";
         return clone;
     }
 }

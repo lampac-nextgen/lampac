@@ -50,6 +50,7 @@ public class EpisodeSourceRef
     public string? streamUrl { get; set; }
     public string? callUrl { get; set; }
     public string? cookieHeader { get; set; }
+    public string? clientUid { get; set; }
     public string? hostBase { get; set; }
     public DateTime seenAtUtc { get; set; } = DateTime.UtcNow;
 }
@@ -68,9 +69,6 @@ public class JobInfo
 public class ClientPref
 {
     public string uid { get; set; } = "";
-    public string? mode { get; set; }
-    public string? transitionStyle { get; set; }
-    public bool? skipOpening { get; set; }
-    public bool? skipEnding { get; set; }
+    public bool enabled { get; set; } = true;
     public DateTime updatedAtUtc { get; set; } = DateTime.UtcNow;
 }

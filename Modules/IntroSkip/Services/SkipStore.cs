@@ -174,6 +174,8 @@ public static class SkipStore
                 src.callUrl = existing.callUrl;
             if (string.IsNullOrWhiteSpace(src.cookieHeader))
                 src.cookieHeader = existing.cookieHeader;
+            if (string.IsNullOrWhiteSpace(src.clientUid))
+                src.clientUid = existing.clientUid;
             if (string.IsNullOrWhiteSpace(src.tmdbId))
                 src.tmdbId = existing.tmdbId;
             if (string.IsNullOrWhiteSpace(src.imdbId))
@@ -374,5 +376,37 @@ public static class SkipStore
         if (hashIdx > 0)
             s = s[..hashIdx];
         return s;
+    }
+
+    public static string NormalizeCallKey(string urlOrPathAndQuery)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrPathAndQuery))
+            return "";
+
+        string s = urlOrPathAndQuery.Trim();
+        if ((s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+            Uri.TryCreate(s, UriKind.Absolute, out var abs))
+            s = abs.PathAndQuery;
+
+        int qIdx = s.IndexOf('?');
+        if (qIdx < 0)
+            return s.ToLowerInvariant();
+
+        string path = s[..qIdx].ToLowerInvariant();
+        string query = s[(qIdx + 1)..];
+        var kept = new List<string>();
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            string name = (eq >= 0 ? pair[..eq] : pair).ToLowerInvariant();
+            if (name is "uid" or "account_email" or "token" or "nws_id" or "rjson" or "anime" or "play" or "m3u" or "preload")
+                continue;
+            string val = eq >= 0 ? Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' ')) : "";
+            kept.Add($"{name}={val}");
+        }
+
+        kept.Sort(StringComparer.OrdinalIgnoreCase);
+        return kept.Count > 0 ? $"call:{path}?{string.Join("&", kept)}" : $"call:{path}";
     }
 }
