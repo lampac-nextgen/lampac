@@ -75,11 +75,11 @@ public class SmartRoutingPolicy
 {
     public bool enable { get; set; } = true;
 
-    public bool globalSmartMode { get; set; } = false;
+    public bool globalSmartMode { get; set; } = true;
 
-    public bool includeDirect { get; set; } = true;
+    public bool includeDirect { get; set; } = false;
 
-    public bool preferDirect { get; set; } = true;
+    public bool preferDirect { get; set; } = false;
 
     public bool comparative404Detection { get; set; } = true;
 

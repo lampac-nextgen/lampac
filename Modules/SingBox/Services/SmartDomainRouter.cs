@@ -197,6 +197,12 @@ internal static class SmartDomainRouter
         CancellationToken ct)
     {
         var candidates = GetCandidates(state, rule);
+        if (!waitAll && previous != null && candidates.Count > 1)
+        {
+            var nonCooled = candidates.Where(id => !IsOnCooldown(previous, id)).ToList();
+            if (nonCooled.Count > 0)
+                candidates = nonCooled;
+        }
         int timeoutMs = Math.Clamp(state.smart.probeTimeoutMs, 1000, 30000);
         int directGraceMs = Math.Clamp(state.smart.directGraceMs, 0, 2000);
         int notFoundGraceMs = Math.Clamp(state.smart.notFoundGraceMs, 0, 3000);
@@ -220,7 +226,7 @@ internal static class SmartDomainRouter
             try
             {
                 RawProbeResult[] all = await Task.WhenAll(pending).ConfigureAwait(false);
-                return PersistConsensus(bindingKey, normalizedUrl, state, previous, all.ToList(), isFinal: true);
+                return PersistConsensus(bindingKey, normalizedUrl, state, previous, all.ToList(), isFinal: true, clearCooldowns: true);
             }
             finally
             {
@@ -286,7 +292,7 @@ internal static class SmartDomainRouter
             }
         }
 
-        var fastBinding = PersistConsensus(bindingKey, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0);
+        var fastBinding = PersistConsensus(bindingKey, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0, clearCooldowns: false);
 
         if (pending.Count > 0)
         {
@@ -323,7 +329,8 @@ internal static class SmartDomainRouter
         SingBoxState state,
         DomainBinding? previous,
         List<RawProbeResult> results,
-        bool isFinal)
+        bool isFinal,
+        bool clearCooldowns)
     {
         (List<string> available, List<ProbeOutcome> outcomes, string? selected) =
             FinalizeConsensus(state.smart, state.profiles, results);
@@ -333,10 +340,20 @@ internal static class SmartDomainRouter
         binding.availableOutbounds = available;
         binding.lastProbeUrl = normalizedUrl;
         binding.lastProbedAt = DateTimeOffset.UtcNow;
-        binding.cooldowns.Clear();
+
+        if (clearCooldowns)
+        {
+            binding.cooldowns.Clear();
+        }
+        else if (binding.cooldowns.Count > 0)
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            foreach (var expired in binding.cooldowns.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
+                binding.cooldowns.Remove(expired);
+        }
 
         if (!binding.pinnedManually || string.IsNullOrWhiteSpace(binding.activeOutboundId))
-            binding.activeOutboundId = selected;
+            binding.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(binding, id)) ?? selected;
 
         binding.lastError = binding.activeOutboundId == null ? "no working outbound found" : null;
 
@@ -383,10 +400,10 @@ internal static class SmartDomainRouter
         List<RawProbeResult> rawResults)
     {
         bool anyHealthy = rawResults.Any(r => r.Class == ProbeClass.Ok);
-        var priorityMap = profiles.ToDictionary(p => p.id, p => p.priority, StringComparer.OrdinalIgnoreCase);
+        var profileMap = profiles.ToDictionary(p => p.id, p => p, StringComparer.OrdinalIgnoreCase);
 
         var outcomes = new List<ProbeOutcome>(rawResults.Count);
-        var working = new List<(string id, int priority, int latency)>();
+        var working = new List<(string id, bool isDirect, int priority, int latency, int failures)>();
         DateTimeOffset now = DateTimeOffset.UtcNow;
 
         foreach (var r in rawResults)
@@ -431,16 +448,27 @@ internal static class SmartDomainRouter
 
             if (available)
             {
-                int prio = string.Equals(r.OutboundId, "direct", StringComparison.OrdinalIgnoreCase)
-                    ? (policy.preferDirect ? int.MinValue : int.MaxValue - 1)
-                    : (priorityMap.TryGetValue(r.OutboundId, out int p) ? p : 100);
-                working.Add((r.OutboundId, prio, r.LatencyMs));
+                bool isDirect = string.Equals(r.OutboundId, "direct", StringComparison.OrdinalIgnoreCase);
+                profileMap.TryGetValue(r.OutboundId, out var prof);
+                int prio = prof?.priority ?? 100;
+                int failures = Math.Max(0, prof?.consecutiveFailures ?? 0);
+                working.Add((r.OutboundId, isDirect, prio, Math.Max(0, r.LatencyMs), failures));
             }
         }
 
+        int minVpnPriority = working.Where(w => !w.isDirect).Select(w => w.priority).DefaultIfEmpty(0).Min();
+
+        double Score((string id, bool isDirect, int priority, int latency, int failures) w)
+        {
+            if (w.isDirect)
+                return policy.preferDirect ? double.NegativeInfinity : double.PositiveInfinity;
+            return w.latency + Math.Max(0, w.priority - minVpnPriority) * 0.25 + w.failures * 500.0;
+        }
+
         List<string> availableIds = working
-            .OrderBy(w => w.priority)
+            .OrderBy(Score)
             .ThenBy(w => w.latency)
+            .ThenBy(w => w.priority)
             .ThenBy(w => w.id, StringComparer.OrdinalIgnoreCase)
             .Select(w => w.id)
             .ToList();
