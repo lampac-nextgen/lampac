@@ -47,13 +47,16 @@
     if (window.Lampa && Lampa.Noty && Lampa.Noty.show) Lampa.Noty.show(msg);
   }
 
-  function formatButtonLabel() {
-    return state.enabled ? 'Пропуск: Вкл' : 'Пропуск: Выкл';
+  var ICON_SKIP = '<svg style="width:1.05em;height:1.05em;vertical-align:middle;margin-left:0.4em;flex-shrink:0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 6v12l8.5-6L4 6zm9 0v12l8.5-6L13 6zM20 6h2v12h-2V6z"/></svg>';
+  var ICON_PLAY = '<svg style="width:1.05em;height:1.05em;vertical-align:middle;margin-left:0.4em;flex-shrink:0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7L8 5z"/></svg>';
+
+  function formatButtonHtml() {
+    return 'Интро' + (state.enabled ? ICON_SKIP : ICON_PLAY);
   }
 
   function refreshAllButtons() {
-    var label = formatButtonLabel();
-    $('.introskip-mode-btn span').text(label);
+    var html = formatButtonHtml();
+    $('.introskip-mode-btn span').html(html);
   }
 
   function applyServerPayload(json) {
@@ -118,12 +121,12 @@
     $filters.each(function () {
       var $bar = $(this);
       if ($bar.find('.introskip-mode-btn').length) {
-        $bar.find('.introskip-mode-btn span').text(formatButtonLabel());
+        $bar.find('.introskip-mode-btn span').html(formatButtonHtml());
         return;
       }
 
-      var $btn = $('<div class="simple-button simple-button--filter selector introskip-mode-btn"><span></span></div>');
-      $btn.find('span').text(formatButtonLabel());
+      var $btn = $('<div class="simple-button simple-button--filter selector introskip-mode-btn"><span style="display:inline-flex;align-items:center"></span></div>');
+      $btn.find('span').html(formatButtonHtml());
       $btn.on('hover:enter', function () {
         toggleSkip();
       });
