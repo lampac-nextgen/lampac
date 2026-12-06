@@ -1,0 +1,507 @@
+using IntroSkip.Models;
+using Newtonsoft.Json.Linq;
+using Shared;
+using Shared.Models.Proxy;
+using Shared.Services;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace IntroSkip.Services;
+
+public static class IntroAnalyzerService
+{
+    static readonly ConcurrentDictionary<string, Task<EpisodeSkipRecord?>> RunningTasks = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, JobInfo> ActiveJobs = new(StringComparer.OrdinalIgnoreCase);
+    static readonly HttpClient LocalClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(25)
+    };
+
+    static SemaphoreSlim _gate = new(2, 2);
+    static int _configuredLimit = 2;
+
+    public static void Reconfigure(IntroSkipConf conf)
+    {
+        int limit = Math.Clamp(conf.maxConcurrentJobs, 1, 8);
+        if (limit != _configuredLimit)
+        {
+            _configuredLimit = limit;
+            _gate = new SemaphoreSlim(limit, limit);
+        }
+    }
+
+    public static IReadOnlyList<JobInfo> GetActiveJobs()
+        => ActiveJobs.Values.OrderByDescending(j => j.startedAtUtc).ToList();
+
+    public static void EnqueueBackground(EpisodeSourceRef src, bool force = false)
+    {
+        if (src == null || string.IsNullOrWhiteSpace(src.key))
+            return;
+
+        if (!force)
+        {
+            var existing = SkipStore.GetRecord(src.key);
+            if (existing != null && existing.status is "ready" or "manual")
+                return;
+        }
+
+        _ = EnsureAnalyzedAsync(src, force, CancellationToken.None);
+    }
+
+    public static void EnqueueUpcoming(EpisodeSourceRef current, IntroSkipConf conf)
+    {
+        int count = Math.Clamp(conf.preAnalyzeNextEpisodes, 0, 5);
+        if (count <= 0)
+            return;
+
+        var eps = SkipStore.GetSeasonEpisodes(current.showKey, current.plugin, current.voice, current.season);
+        foreach (var ep in eps.Where(x => x.episode > current.episode).Take(count))
+            EnqueueBackground(ep);
+    }
+
+    public static Task<EpisodeSkipRecord?> EnsureAnalyzedAsync(EpisodeSourceRef src, bool force, CancellationToken ct)
+    {
+        if (!force)
+        {
+            var existing = SkipStore.GetRecord(src.key);
+            if (existing != null && existing.status is "ready" or "manual")
+                return Task.FromResult<EpisodeSkipRecord?>(existing);
+        }
+
+        return RunningTasks.GetOrAdd(src.key, _ => AnalyzeCoreAsync(src, force));
+    }
+
+    public static async Task<EpisodeSkipRecord?> WaitForRecordAsync(EpisodeSourceRef src, int timeoutSeconds, CancellationToken ct)
+    {
+        var existing = SkipStore.GetRecord(src.key);
+        if (existing != null && existing.status is "ready" or "manual")
+            return existing;
+
+        var task = EnsureAnalyzedAsync(src, false, ct);
+        if (timeoutSeconds <= 0)
+            return null;
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        try
+        {
+            var completed = await Task.WhenAny(task, Task.Delay(Timeout.Infinite, cts.Token)).ConfigureAwait(false);
+            if (completed == task)
+                return await task.ConfigureAwait(false);
+        }
+        catch { }
+
+        return SkipStore.GetRecord(src.key);
+    }
+
+    static async Task<EpisodeSkipRecord?> AnalyzeCoreAsync(EpisodeSourceRef src, bool force)
+    {
+        var conf = ModInit.conf;
+        var job = new JobInfo
+        {
+            key = src.key,
+            title = src.title,
+            season = src.season,
+            episode = src.episode,
+            state = "queued",
+            startedAtUtc = DateTime.UtcNow
+        };
+        ActiveJobs[src.key] = job;
+
+        var rec = SkipStore.GetRecord(src.key) ?? new EpisodeSkipRecord
+        {
+            key = src.key,
+            showKey = src.showKey,
+            title = src.title,
+            plugin = src.plugin,
+            voice = src.voice,
+            season = src.season,
+            episode = src.episode,
+            tmdbId = src.tmdbId,
+            imdbId = src.imdbId
+        };
+
+        if (!force && rec.status == "manual")
+        {
+            ActiveJobs.TryRemove(src.key, out _);
+            RunningTasks.TryRemove(src.key, out _);
+            return rec;
+        }
+
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            var intervals = new List<SkipInterval>();
+
+            if (conf.useAniSkip && (src.isAnime || !string.IsNullOrWhiteSpace(src.tmdbId) || !string.IsNullOrWhiteSpace(src.imdbId)))
+            {
+                job.state = "aniskip";
+                int? malId = rec.malId ?? await AniSkipService.ResolveMalIdAsync(src.showKey, src.tmdbId, src.imdbId, cts.Token).ConfigureAwait(false);
+                if (malId.HasValue)
+                {
+                    rec.malId = malId;
+                    var ani = await AniSkipService.FetchSkipTimesAsync(malId.Value, src.episode, rec.durationSeconds, cts.Token).ConfigureAwait(false);
+                    if (ani.Count > 0)
+                        intervals.AddRange(ani);
+                }
+            }
+
+            bool needAudio = conf.useAudioFingerprint &&
+                             (intervals.Count == 0 ||
+                              conf.preferAudioOverAniSkip ||
+                              (conf.skipOpening && !intervals.Any(i => i.type == "op")) ||
+                              (conf.skipEnding && !intervals.Any(i => i.type == "ed")));
+
+            if (needAudio)
+            {
+                var neighbor = SkipStore.FindNeighbor(src);
+                if (neighbor != null)
+                {
+                    job.state = "audio";
+                    job.detail = $"E{src.episode} vs E{neighbor.episode}";
+                    var audioResult = await AnalyzePairByAudioAsync(src, neighbor, conf, cts.Token).ConfigureAwait(false);
+
+                    if (audioResult.durationA > 0)
+                        rec.durationSeconds = audioResult.durationA;
+
+                    MergeIntervals(intervals, audioResult.intervalsA, conf.preferAudioOverAniSkip);
+
+                    if (audioResult.intervalsB.Count > 0)
+                        SaveNeighborAudioResult(neighbor, audioResult.intervalsB, audioResult.durationB, conf);
+                }
+            }
+
+            rec.intervals = intervals.OrderBy(i => i.start).ToList();
+            rec.status = intervals.Count > 0 ? "ready" : "none";
+            rec.error = null;
+            SkipStore.UpsertRecord(rec);
+            return rec;
+        }
+        catch (Exception ex)
+        {
+            rec.status = "error";
+            rec.error = ex.Message;
+            SkipStore.UpsertRecord(rec);
+            return rec;
+        }
+        finally
+        {
+            _gate.Release();
+            ActiveJobs.TryRemove(src.key, out _);
+            RunningTasks.TryRemove(src.key, out _);
+        }
+    }
+
+    static void MergeIntervals(List<SkipInterval> target, List<SkipInterval> audioIntervals, bool preferAudio)
+    {
+        foreach (var a in audioIntervals)
+        {
+            int idx = target.FindIndex(x => x.type.Equals(a.type, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+                target.Add(a);
+            else if (preferAudio)
+                target[idx] = a;
+        }
+    }
+
+    static void SaveNeighborAudioResult(EpisodeSourceRef neighbor, List<SkipInterval> audioB, double durationB, IntroSkipConf conf)
+    {
+        var nRec = SkipStore.GetRecord(neighbor.key);
+        if (nRec != null && nRec.status == "manual")
+            return;
+
+        nRec ??= new EpisodeSkipRecord
+        {
+            key = neighbor.key,
+            showKey = neighbor.showKey,
+            title = neighbor.title,
+            plugin = neighbor.plugin,
+            voice = neighbor.voice,
+            season = neighbor.season,
+            episode = neighbor.episode,
+            tmdbId = neighbor.tmdbId,
+            imdbId = neighbor.imdbId
+        };
+
+        if (durationB > 0)
+            nRec.durationSeconds = durationB;
+
+        MergeIntervals(nRec.intervals, audioB, conf.preferAudioOverAniSkip);
+        nRec.intervals = nRec.intervals.OrderBy(i => i.start).ToList();
+        nRec.status = nRec.intervals.Count > 0 ? "ready" : nRec.status;
+        SkipStore.UpsertRecord(nRec);
+    }
+
+    static async Task<(List<SkipInterval> intervalsA, List<SkipInterval> intervalsB, double durationA, double durationB)> AnalyzePairByAudioAsync(
+        EpisodeSourceRef epA,
+        EpisodeSourceRef epB,
+        IntroSkipConf conf,
+        CancellationToken ct)
+    {
+        var resA = new List<SkipInterval>();
+        var resB = new List<SkipInterval>();
+
+        string? urlA = await ResolvePlayableUrlAsync(epA, ct).ConfigureAwait(false);
+        string? urlB = await ResolvePlayableUrlAsync(epB, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(urlA) || string.IsNullOrEmpty(urlB))
+            return (resA, resB, 0, 0);
+
+        var prepA = await PrepareMediaInputAsync(urlA, ct).ConfigureAwait(false);
+        var prepB = await PrepareMediaInputAsync(urlB, ct).ConfigureAwait(false);
+
+        double durA = prepA.totalDuration;
+        double durB = prepB.totalDuration;
+
+        if (conf.skipOpening && conf.openingScanSeconds >= conf.minMatchSeconds)
+        {
+            var fpATask = ExtractSegmentFingerprintAsync(prepA, fromEnd: false, conf.openingScanSeconds, conf, ct);
+            var fpBTask = ExtractSegmentFingerprintAsync(prepB, fromEnd: false, conf.openingScanSeconds, conf, ct);
+            await Task.WhenAll(fpATask, fpBTask).ConfigureAwait(false);
+
+            var (fpA, offA, dA) = await fpATask.ConfigureAwait(false);
+            var (fpB, offB, dB) = await fpBTask.ConfigureAwait(false);
+            if (dA > 0) durA = dA;
+            if (dB > 0) durB = dB;
+
+            if (fpA != null && fpB != null)
+            {
+                var match = AudioFingerprintService.FindBestMatch(
+                    fpA, fpB, conf.minMatchSeconds, conf.maxMatchSeconds, conf.fingerprintSimilarityThreshold);
+                if (match != null)
+                {
+                    resA.Add(new SkipInterval
+                    {
+                        type = "op",
+                        start = Math.Round(offA + match.StartA, 2),
+                        end = Math.Round(offA + match.EndA, 2),
+                        source = "audio",
+                        confidence = match.Confidence
+                    });
+                    resB.Add(new SkipInterval
+                    {
+                        type = "op",
+                        start = Math.Round(offB + match.StartB, 2),
+                        end = Math.Round(offB + match.EndB, 2),
+                        source = "audio",
+                        confidence = match.Confidence
+                    });
+                }
+            }
+        }
+
+        if (conf.skipEnding && conf.endingScanSeconds >= conf.minMatchSeconds)
+        {
+            var fpATask = ExtractSegmentFingerprintAsync(prepA, fromEnd: true, conf.endingScanSeconds, conf, ct);
+            var fpBTask = ExtractSegmentFingerprintAsync(prepB, fromEnd: true, conf.endingScanSeconds, conf, ct);
+            await Task.WhenAll(fpATask, fpBTask).ConfigureAwait(false);
+
+            var (fpA, offA, dA) = await fpATask.ConfigureAwait(false);
+            var (fpB, offB, dB) = await fpBTask.ConfigureAwait(false);
+            if (dA > 0) durA = dA;
+            if (dB > 0) durB = dB;
+
+            if (fpA != null && fpB != null)
+            {
+                var match = AudioFingerprintService.FindBestMatch(
+                    fpA, fpB, conf.minMatchSeconds, conf.maxMatchSeconds, conf.fingerprintSimilarityThreshold);
+                if (match != null)
+                {
+                    double startA = offA + match.StartA;
+                    double endA = offA + match.EndA;
+                    double startB = offB + match.StartB;
+                    double endB = offB + match.EndB;
+
+                    if (startA > 0 && endA > startA)
+                    {
+                        resA.Add(new SkipInterval
+                        {
+                            type = "ed",
+                            start = Math.Round(startA, 2),
+                            end = Math.Round(endA, 2),
+                            source = "audio",
+                            confidence = match.Confidence
+                        });
+                    }
+                    if (startB > 0 && endB > startB)
+                    {
+                        resB.Add(new SkipInterval
+                        {
+                            type = "ed",
+                            start = Math.Round(startB, 2),
+                            end = Math.Round(endB, 2),
+                            source = "audio",
+                            confidence = match.Confidence
+                        });
+                    }
+                }
+            }
+        }
+
+        return (resA, resB, durA, durB);
+    }
+
+    record PreparedMedia(string Url, bool IsHls, string? RawPlaylist, Uri? PlaylistBaseUri, ProxyLinkModel? DecryptLink, double totalDuration);
+
+    static async Task<PreparedMedia> PrepareMediaInputAsync(string streamUrl, CancellationToken ct)
+    {
+        string localUrl = ToLoopbackUrl(streamUrl);
+        bool looksHls = localUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+
+        if (looksHls)
+        {
+            var fetched = await FetchHlsTextAsync(localUrl, ct).ConfigureAwait(false);
+            if (fetched != null)
+            {
+                string text = fetched.Value.text;
+                Uri finalUri = fetched.Value.finalUri;
+
+                if (text.Contains("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase))
+                {
+                    string? variant = HlsSplicerService.PickFirstVariantUrl(text, finalUri);
+                    if (!string.IsNullOrEmpty(variant))
+                    {
+                        var vFetched = await FetchHlsTextAsync(ToLoopbackUrl(variant), ct).ConfigureAwait(false);
+                        if (vFetched != null)
+                        {
+                            text = vFetched.Value.text;
+                            finalUri = vFetched.Value.finalUri;
+                        }
+                    }
+                }
+
+                return new PreparedMedia(localUrl, true, text, finalUri, null, 0);
+            }
+        }
+
+        return new PreparedMedia(localUrl, false, null, null, null, 0);
+    }
+
+    static async Task<(AudioFingerprintData? fp, double offsetSeconds, double totalDuration)> ExtractSegmentFingerprintAsync(
+        PreparedMedia media,
+        bool fromEnd,
+        double scanSeconds,
+        IntroSkipConf conf,
+        CancellationToken ct)
+    {
+        if (media.IsHls && !string.IsNullOrEmpty(media.RawPlaylist) && media.PlaylistBaseUri != null)
+        {
+            var (tmpPath, sliceOffset, totalDur) = HlsSplicerService.BuildLocalSlicePlaylist(
+                media.RawPlaylist, media.PlaylistBaseUri, fromEnd, scanSeconds, media.DecryptLink, null);
+
+            if (string.IsNullOrEmpty(tmpPath))
+                return (null, 0, totalDur);
+
+            try
+            {
+                var fp = await AudioFingerprintService.ExtractFingerprintFromUrlAsync(
+                    tmpPath, 0, scanSeconds + 30, fromEnd: false, conf, ct).ConfigureAwait(false);
+                return (fp, sliceOffset, totalDur);
+            }
+            finally
+            {
+                try { File.Delete(tmpPath); } catch { }
+            }
+        }
+
+        double dur = media.totalDuration > 0
+            ? media.totalDuration
+            : await AudioFingerprintService.ProbeDurationAsync(media.Url, conf, ct).ConfigureAwait(false);
+
+        var directFp = await AudioFingerprintService.ExtractFingerprintFromUrlAsync(
+            media.Url, 0, scanSeconds, fromEnd, conf, ct).ConfigureAwait(false);
+
+        double offset = 0;
+        if (fromEnd && dur > 0 && directFp != null)
+            offset = Math.Max(0, dur - directFp.FrameCount * directFp.FrameDurationSeconds);
+
+        return (directFp, offset, dur);
+    }
+
+    public static async Task<string?> ResolvePlayableUrlAsync(EpisodeSourceRef ep, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(ep.streamUrl))
+            return ep.streamUrl;
+
+        if (string.IsNullOrWhiteSpace(ep.callUrl))
+            return null;
+
+        try
+        {
+            string localCall = ToLoopbackUrl(ep.callUrl);
+            using var req = new HttpRequestMessage(HttpMethod.Get, localCall);
+            if (!string.IsNullOrEmpty(ep.cookieHeader))
+                req.Headers.TryAddWithoutValidation("Cookie", ep.cookieHeader);
+
+            using var resp = await LocalClient.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var obj = JObject.Parse(body);
+            string? url = obj["url"]?.Value<string>();
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                ep.streamUrl = url;
+                SkipStore.BindUrl(url, ep.key);
+                return url;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    static async Task<(string text, Uri finalUri)?> FetchHlsTextAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("X-IntroSkip-Bypass", "1");
+
+            using var resp = await LocalClient.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (text.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                return (text, resp.RequestMessage?.RequestUri ?? new Uri(url));
+        }
+        catch { }
+
+        return null;
+    }
+
+    public static string ToLoopbackUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return url;
+
+        string localOrigin = $"http://{CoreInit.conf.listen.localhost}:{CoreInit.conf.listen.port}";
+        if (url.StartsWith('/'))
+            return localOrigin + url;
+
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            string publicHost = CoreInit.conf.listen.host ?? "";
+            if (!string.IsNullOrEmpty(publicHost) &&
+                uri.Authority.Equals(publicHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return localOrigin + uri.PathAndQuery;
+            }
+        }
+
+        return url;
+    }
+}

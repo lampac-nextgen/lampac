@@ -1,0 +1,559 @@
+using IntroSkip.Models;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Shared;
+using Shared.Models.Base;
+using Shared.Models.Events;
+using Shared.Models.Proxy;
+using Shared.Models.Templates;
+using Shared.Services;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace IntroSkip.Services;
+
+public static class PlaybackHookService
+{
+    public static bool IsPluginAllowed(string? plugin, IntroSkipConf conf)
+    {
+        if (string.IsNullOrWhiteSpace(plugin))
+            return true;
+
+        if (conf.ignorePlugins != null && conf.ignorePlugins.Any(p => p.Equals(plugin, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        if (conf.allowPlugins != null && conf.allowPlugins.Count > 0)
+            return conf.allowPlugins.Any(p => p.Equals(plugin, StringComparison.OrdinalIgnoreCase));
+
+        return true;
+    }
+
+    public static string? ResolveClientUid(HttpContext? ctx, string? url = null)
+    {
+        if (ctx != null)
+        {
+            string? qUid = ctx.Request.Query["uid"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(qUid))
+                return qUid.Trim();
+
+            if (ctx.Features.Get<RequestModel>() is { } reqInfo && !string.IsNullOrWhiteSpace(reqInfo.user_uid))
+                return reqInfo.user_uid.Trim();
+
+            string? qEmail = ctx.Request.Query["account_email"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(qEmail))
+                return qEmail.Trim();
+
+            string? ip = ctx.Features.Get<RequestModel>()?.IP ?? ctx.Connection.RemoteIpAddress?.ToString();
+            var byUrlOrIp = SkipStore.ResolveClientUidByUrlOrIp(url, ip);
+            if (!string.IsNullOrWhiteSpace(byUrlOrIp))
+                return byUrlOrIp;
+        }
+        else if (!string.IsNullOrWhiteSpace(url))
+        {
+            return SkipStore.ResolveClientUidByUrlOrIp(url, null);
+        }
+
+        return null;
+    }
+
+    public static ActionResult? OnOnlineContentTpl(EventOnlineTpl e)
+    {
+        var baseConf = ModInit.conf;
+        if (!baseConf.enable || e?.httpContext == null || e.tpl is not EpisodeTpl etpl || etpl.IsEmpty)
+            return null;
+
+        string? clientUid = ResolveClientUid(e.httpContext);
+        string? clientIp = e.httpContext.Features.Get<RequestModel>()?.IP ?? e.httpContext.Connection.RemoteIpAddress?.ToString();
+        SkipStore.BindClientIp(clientIp, clientUid);
+
+        var conf = SkipStore.ResolveConfForClient(baseConf, clientUid);
+        if (!conf.enable || conf.mode == "off")
+            return null;
+
+        string plugin = e.init?.plugin ?? "";
+        if (!IsPluginAllowed(plugin, conf))
+            return null;
+
+        var query = e.httpContext.Request.Query;
+        string? tmdbId = query["id"].FirstOrDefault();
+        string? imdbId = query["imdb_id"].FirstOrDefault();
+        string? title = query["title"].FirstOrDefault() ?? query["original_title"].FirstOrDefault();
+        bool isAnime = query["anime"].FirstOrDefault() == "1" ||
+                       string.Equals(query["original_language"].FirstOrDefault(), "ja", StringComparison.OrdinalIgnoreCase);
+        string showKey = SkipStore.BuildShowKey(tmdbId, imdbId, title);
+        string hostBase = CoreInit.Host(e.httpContext);
+        string? cookieHeader = e.httpContext.Request.Headers["Cookie"].FirstOrDefault();
+
+        EpisodeSourceRef? firstEp = null;
+
+        for (int i = 0; i < etpl.data.Count; i++)
+        {
+            var ep = etpl.data[i];
+            int season = ep.s > 0 ? ep.s : ParseInt(query["s"].FirstOrDefault(), 1);
+            int episode = ep.e > 0 ? ep.e : (i + 1);
+            string voice = ep.details ?? query["t"].FirstOrDefault() ?? "";
+            string epKey = SkipStore.BuildEpisodeKey(showKey, plugin, voice, season, episode);
+
+            var src = new EpisodeSourceRef
+            {
+                key = epKey,
+                showKey = showKey,
+                title = !string.IsNullOrWhiteSpace(title) ? title : ep.title,
+                plugin = plugin,
+                voice = voice,
+                season = season,
+                episode = episode,
+                tmdbId = tmdbId,
+                imdbId = imdbId,
+                isAnime = isAnime,
+                method = ep.method ?? "play",
+                streamUrl = ep.method == "play" ? ep.url : null,
+                callUrl = ep.method == "call" ? ep.url : null,
+                cookieHeader = cookieHeader,
+                hostBase = hostBase
+            };
+
+            SkipStore.RegisterEpisodeSource(src);
+            BindEpisodeUrls(ep.url, ep.quality, epKey, clientUid);
+
+            if (firstEp == null)
+                firstEp = src;
+
+            if (conf.ShouldInjectMarkers)
+            {
+                var rec = SkipStore.GetRecord(epKey);
+                if (rec != null && !rec.disabled && rec.intervals.Count > 0)
+                {
+                    var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, conf);
+                    if (mergedSegments != null)
+                    {
+                        etpl.data[i] = new EpisodeDto(
+                            ep.method,
+                            ep.url,
+                            ep.stream,
+                            ep.headers,
+                            ep.quality,
+                            ep.subtitles,
+                            ep.subtitles_call,
+                            ep.s,
+                            ep.e,
+                            ep.details,
+                            ep.name,
+                            ep.title,
+                            ep.hls_manifest_timeout,
+                            ep.vast,
+                            mergedSegments
+                        );
+                    }
+                }
+            }
+        }
+
+        if (conf.preAnalyzeOnSeasonOpen && firstEp != null)
+            IntroAnalyzerService.EnqueueBackground(firstEp);
+
+        return null;
+    }
+
+    public static string? OnVideoTpl(EventVideoTpl e)
+    {
+        var baseConf = ModInit.conf;
+        if (!baseConf.enable || e?.video == null || e.httpContext == null)
+            return null;
+
+        string? clientUid = ResolveClientUid(e.httpContext, e.video.url);
+        string? clientIp = e.httpContext.Features.Get<RequestModel>()?.IP ?? e.httpContext.Connection.RemoteIpAddress?.ToString();
+        SkipStore.BindClientIp(clientIp, clientUid);
+
+        var conf = SkipStore.ResolveConfForClient(baseConf, clientUid);
+        if (!conf.enable || conf.mode == "off")
+            return null;
+
+        var req = e.httpContext.Request;
+        string path = req.Path.Value ?? "";
+        string plugin = ExtractPluginFromPath(path);
+        if (!IsPluginAllowed(plugin, conf))
+            return null;
+
+        string? epKey = SkipStore.ResolveEpisodeKeyByUrl(e.video.url);
+        EpisodeSourceRef? src = epKey != null ? SkipStore.GetEpisodeSource(epKey) : null;
+
+        if (src == null)
+        {
+            var q = req.Query;
+            int s = ParseInt(q["s"].FirstOrDefault(), 0);
+            int epNum = ParseInt(q["e"].FirstOrDefault(), 0);
+            if (epNum > 0)
+            {
+                string? tmdbId = q["id"].FirstOrDefault();
+                string? imdbId = q["imdb_id"].FirstOrDefault();
+                string? title = q["title"].FirstOrDefault() ?? e.video.title;
+                string voice = q["t"].FirstOrDefault() ?? "";
+                string showKey = SkipStore.BuildShowKey(tmdbId, imdbId, title);
+                epKey = SkipStore.BuildEpisodeKey(showKey, plugin, voice, s > 0 ? s : 1, epNum);
+                src = new EpisodeSourceRef
+                {
+                    key = epKey,
+                    showKey = showKey,
+                    title = title ?? "",
+                    plugin = plugin,
+                    voice = voice,
+                    season = s > 0 ? s : 1,
+                    episode = epNum,
+                    tmdbId = tmdbId,
+                    imdbId = imdbId,
+                    isAnime = q["anime"].FirstOrDefault() == "1",
+                    method = "play",
+                    streamUrl = e.video.url,
+                    hostBase = CoreInit.Host(e.httpContext)
+                };
+                SkipStore.RegisterEpisodeSource(src);
+            }
+        }
+
+        if (src != null)
+        {
+            src.streamUrl = e.video.url;
+            BindEpisodeUrls(e.video.url, e.video.quality, src.key, clientUid);
+            IntroAnalyzerService.EnqueueUpcoming(src, conf);
+
+            if (conf.ShouldInjectMarkers)
+            {
+                var rec = SkipStore.GetRecord(src.key);
+                if (rec != null && !rec.disabled && rec.intervals.Count > 0)
+                {
+                    var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, conf);
+                    if (mergedSegments != null)
+                    {
+                        var updated = new VideoDto(
+                            e.video.title,
+                            e.video.method,
+                            e.video.url,
+                            e.video.headers,
+                            e.video.quality,
+                            e.video.subtitles,
+                            e.video.subtitles_call,
+                            e.video.hls_manifest_timeout,
+                            e.video.vast,
+                            mergedSegments
+                        );
+                        return JsonSerializer.Serialize(updated, VideoJsonContext.Default.VideoDto);
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public static async Task<bool> OnProxyApiOverride(EventProxyApiOverride e)
+    {
+        var baseConf = ModInit.conf;
+        if (!baseConf.enable || e?.httpContext == null || e.decryptLink == null)
+            return true;
+
+        if (e.httpContext.Request.Headers.ContainsKey("X-IntroSkip-Bypass"))
+            return true;
+
+        string reqPath = e.httpContext.Request.Path.Value ?? "";
+        string fullPublicUrl = CoreInit.Host(e.httpContext) + reqPath;
+        string? clientUid = ResolveClientUid(e.httpContext, fullPublicUrl)
+                            ?? ResolveClientUid(e.httpContext, reqPath)
+                            ?? ResolveClientUid(e.httpContext, e.decryptLink.uri);
+
+        var conf = SkipStore.ResolveConfForClient(baseConf, clientUid);
+        if (!conf.ShouldCutStream)
+            return true;
+        string? epKey = SkipStore.ResolveEpisodeKeyByUrl(fullPublicUrl)
+                        ?? SkipStore.ResolveEpisodeKeyByUrl(reqPath)
+                        ?? SkipStore.ResolveEpisodeKeyByUrl(e.decryptLink.uri);
+
+        if (epKey == null)
+            return true;
+
+        var src = SkipStore.GetEpisodeSource(epKey);
+        if (src == null || !IsPluginAllowed(src.plugin, conf))
+            return true;
+
+        string uriLower = (e.decryptLink.uri ?? "").ToLowerInvariant();
+        bool isHls = reqPath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) || uriLower.Contains(".m3u8");
+        bool isMp4 = reqPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                     reqPath.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+                     uriLower.Contains(".mp4") || uriLower.Contains(".mkv");
+
+        if (isHls && HttpMethods.IsHead(e.httpContext.Request.Method))
+            return true;
+
+        if (isHls && !conf.cutHls)
+            return true;
+        if (!isHls && (!isMp4 || !conf.cutMp4))
+            return true;
+
+        EpisodeSkipRecord? rec = SkipStore.GetRecord(epKey);
+        if (rec == null || rec.status == "pending")
+        {
+            if (conf.waitOnFirstPlay)
+                rec = await IntroAnalyzerService.WaitForRecordAsync(src, conf.waitTimeoutSeconds, e.httpContext.RequestAborted).ConfigureAwait(false);
+            else
+                IntroAnalyzerService.EnqueueBackground(src);
+        }
+
+        IntroAnalyzerService.EnqueueUpcoming(src, conf);
+
+        if (rec == null || rec.disabled || rec.intervals.Count == 0)
+            return true;
+
+        if (isHls)
+            return await TryServeSplicedHlsAsync(e, src, rec, conf).ConfigureAwait(false);
+
+        if (isMp4)
+            return await TryServeCutMp4Async(e, rec, conf).ConfigureAwait(false);
+
+        return true;
+    }
+
+    static async Task<bool> TryServeSplicedHlsAsync(
+        EventProxyApiOverride e,
+        EpisodeSourceRef src,
+        EpisodeSkipRecord rec,
+        IntroSkipConf conf)
+    {
+        var ct = e.httpContext.RequestAborted;
+        string targetUri = PickFirstOrLink(e.decryptLink.uri);
+        if (string.IsNullOrEmpty(targetUri))
+            return true;
+
+        var client = FriendlyHttp.MessageClient(
+            "proxy",
+            e.proxyHandler,
+            out bool disposeClient,
+            findNoRedirectClient: false);
+
+        try
+        {
+            Uri currentUri = new Uri(targetUri);
+            string? playlistText = null;
+            string? upstreamContentType = null;
+
+            for (int hop = 0; hop < 5; hop++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                ApplyDecryptHeaders(req, e.decryptLink.headers);
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(25));
+
+                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+
+                if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
+                {
+                    var loc = resp.Headers.Location;
+                    currentUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                    continue;
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                    return true;
+
+                upstreamContentType = resp.Content?.Headers?.ContentType?.MediaType;
+                if (upstreamContentType != null &&
+                    (upstreamContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                     upstreamContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                     upstreamContentType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+
+                playlistText = await resp.Content!.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                break;
+            }
+
+            if (string.IsNullOrEmpty(playlistText) || !playlistText.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string hostBase = CoreInit.Host(e.httpContext);
+            string proxyPrefix = hostBase + "/proxy/";
+            string style = SkipBumperService.NormalizeStyle(conf.transitionStyle);
+
+            Func<string, IReadOnlyList<string>, string?, string?>? bumperFactory = style switch
+            {
+                "card" => (cutType, _, _) =>
+                {
+                    string normType = SkipBumperService.NormalizeType(cutType);
+                    _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
+                    return $"{hostBase}/introskip/bumper/card/{normType}.ts";
+                },
+                "blur" => (cutType, sampleUris, keyLine) =>
+                {
+                    string normType = SkipBumperService.NormalizeType(cutType);
+                    string id = SkipBumperService.RegisterBlurSource(src.key, normType, sampleUris, keyLine, conf);
+                    _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
+                    return $"{hostBase}/introskip/bumper/blur/{normType}.ts?id={id}";
+                },
+                _ => null
+            };
+
+            var splice = HlsSplicerService.SpliceAndRewrite(
+                playlistText,
+                currentUri,
+                rec.intervals,
+                conf,
+                e.decryptLink,
+                proxyPrefix,
+                src.key,
+                bumperFactory);
+
+            if (!splice.IsMasterPlaylist && splice.DroppedSegments == 0)
+                return true;
+
+            byte[] bytes = Encoding.UTF8.GetBytes(splice.PlaylistText);
+            e.httpContext.Response.StatusCode = StatusCodes.Status200OK;
+            e.httpContext.Response.ContentType = upstreamContentType != null && upstreamContentType.StartsWith("application/x-mpegurl", StringComparison.OrdinalIgnoreCase)
+                ? "application/x-mpegurl"
+                : "application/vnd.apple.mpegurl";
+            e.httpContext.Response.ContentLength = bytes.Length;
+            e.httpContext.Response.Headers["PX-IntroSkip"] = splice.IsMasterPlaylist
+                ? "MASTER-TRACKED"
+                : $"CUT-HLS dropped={splice.DroppedSegments}/{splice.TotalSegments} saved={splice.CutSeconds:0.#}s style={style} bumpers={splice.InsertedBumpers}";
+
+            await e.httpContext.Response.Body.WriteAsync(bytes, ct).ConfigureAwait(false);
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+        finally
+        {
+            if (disposeClient)
+                client.Dispose();
+        }
+    }
+
+    static async Task<bool> TryServeCutMp4Async(EventProxyApiOverride e, EpisodeSkipRecord rec, IntroSkipConf conf)
+    {
+        string localProxyUrl = $"http://{CoreInit.conf.listen.localhost}:{CoreInit.conf.listen.port}{e.httpContext.Request.Path.Value}";
+        string? cutPath = await Mp4CutterService.GetOrBuildCutMp4Async(
+            localProxyUrl,
+            rec.intervals,
+            rec.durationSeconds,
+            conf,
+            e.httpContext.RequestAborted,
+            extraHeaders: "X-IntroSkip-Bypass: 1\r\n").ConfigureAwait(false);
+
+        if (string.IsNullOrEmpty(cutPath) || !System.IO.File.Exists(cutPath))
+            return true;
+
+        await Mp4CutterService.ServeFileWithRangeAsync(
+            e.httpContext,
+            cutPath,
+            $"CUT-MP4 intervals={rec.intervals.Count}",
+            e.httpContext.RequestAborted).ConfigureAwait(false);
+        return false;
+    }
+
+    static void BindEpisodeUrls(string? primaryUrl, Dictionary<string, string>? quality, string epKey, string? clientUid = null)
+    {
+        if (!string.IsNullOrWhiteSpace(primaryUrl))
+            BindProxyAndPlain(primaryUrl, epKey, clientUid);
+
+        if (quality != null)
+        {
+            foreach (var qUrl in quality.Values)
+            {
+                if (!string.IsNullOrWhiteSpace(qUrl))
+                    BindProxyAndPlain(qUrl, epKey, clientUid);
+            }
+        }
+    }
+
+    static void BindProxyAndPlain(string url, string epKey, string? clientUid = null)
+    {
+        SkipStore.BindUrl(url, epKey, clientUid);
+        int proxyIdx = url.IndexOf("/proxy/", StringComparison.OrdinalIgnoreCase);
+        if (proxyIdx >= 0)
+        {
+            string relPath = url[proxyIdx..];
+            SkipStore.BindUrl(relPath, epKey, clientUid);
+
+            string token = relPath.Length > 7 ? relPath[7..] : "";
+            var dec = ProxyLink.Decrypt(token.AsSpan(), null);
+            if (!string.IsNullOrWhiteSpace(dec?.uri))
+                SkipStore.BindUrl(dec.uri, epKey, clientUid);
+        }
+    }
+
+    static Dictionary<string, IReadOnlyList<SegmentDto>>? MergeSkipSegments(
+        Dictionary<string, IReadOnlyList<SegmentDto>>? existing,
+        List<SkipInterval> intervals,
+        IntroSkipConf conf)
+    {
+        var skips = new List<SegmentDto>();
+        if (existing != null && existing.TryGetValue("skip", out var exSkips) && exSkips != null)
+            skips.AddRange(exSkips);
+
+        foreach (var iv in intervals)
+        {
+            string t = (iv.type ?? "").ToLowerInvariant();
+            bool enabled = t switch
+            {
+                "op" => conf.skipOpening,
+                "ed" => conf.skipEnding,
+                "recap" => conf.skipRecap,
+                _ => false
+            };
+            if (!enabled)
+                continue;
+
+            int s = (int)Math.Round(iv.start);
+            int en = (int)Math.Round(iv.end);
+            if (en > s && !skips.Any(k => Math.Abs(k.start - s) <= 3 && Math.Abs(k.end - en) <= 3))
+                skips.Add(new SegmentDto(s, en));
+        }
+
+        if (skips.Count == 0)
+            return existing;
+
+        var result = new Dictionary<string, IReadOnlyList<SegmentDto>>
+        {
+            ["ad"] = existing != null && existing.TryGetValue("ad", out var ads) && ads != null ? ads : new List<SegmentDto>(),
+            ["skip"] = skips.OrderBy(x => x.start).ToList()
+        };
+        return result;
+    }
+
+    static string PickFirstOrLink(string uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri))
+            return "";
+        int idx = uri.IndexOf(" or ", StringComparison.OrdinalIgnoreCase);
+        return idx > 0 ? uri[..idx].Trim() : uri.Trim();
+    }
+
+    static void ApplyDecryptHeaders(HttpRequestMessage req, IReadOnlyList<HeadersModel>? headers)
+    {
+        if (headers == null)
+            return;
+        foreach (var h in headers)
+        {
+            if (!string.IsNullOrWhiteSpace(h.name) && h.val != null)
+                req.Headers.TryAddWithoutValidation(h.name, h.val);
+        }
+    }
+
+    static string ExtractPluginFromPath(string path)
+    {
+        var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && parts[0].Equals("lite", StringComparison.OrdinalIgnoreCase))
+            return parts[1];
+        return parts.FirstOrDefault() ?? "";
+    }
+
+    static int ParseInt(string? val, int fallback)
+        => int.TryParse(val, out int n) ? n : fallback;
+}
