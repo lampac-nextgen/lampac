@@ -11,6 +11,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -32,6 +34,207 @@ public class ModInit : IModuleLoaded
     public static string tspath;
 
     public static Process tsprocess;
+
+    static volatile bool _sleeping;
+
+    static volatile bool _wakeOnEcho;
+
+    static readonly SemaphoreSlim _wakeSignal = new(0, 1);
+
+    static readonly SemaphoreSlim _stateLock = new(1, 1);
+
+    static int _activeRequests;
+
+    static long _lastActivityUtcTicks = DateTimeOffset.UtcNow.Ticks;
+
+    static string _cachedEcho = "MatriX";
+
+    static readonly HttpClient _probeClient = new() { Timeout = TimeSpan.FromSeconds(2) };
+
+    public static bool IsSleeping => _sleeping;
+
+    public static bool WakeOnEcho => _wakeOnEcho;
+
+    public static string CachedEcho
+    {
+        get => _cachedEcho;
+        set
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                _cachedEcho = value.Trim();
+        }
+    }
+
+    public static int ActiveRequests => Math.Max(0, Volatile.Read(ref _activeRequests));
+
+    public static DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref _lastActivityUtcTicks), TimeSpan.Zero);
+
+    public static bool IsProcessRunning
+    {
+        get
+        {
+            try
+            {
+                var p = tsprocess;
+                return p != null && !p.HasExited;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public static void BeginRequest()
+    {
+        Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+        Interlocked.Increment(ref _activeRequests);
+    }
+
+    public static void EndRequest()
+    {
+        Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+        Interlocked.Decrement(ref _activeRequests);
+    }
+
+    public static async Task<bool> SleepAsync(bool force = false)
+    {
+        if (IsShutdown)
+            return false;
+
+        if (!force && ActiveRequests > 0)
+            return false;
+
+        await _stateLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (IsShutdown)
+                return false;
+
+            if (!force && ActiveRequests > 0)
+                return false;
+
+            _sleeping = true;
+
+            var p = tsprocess;
+            tsprocess = null;
+            if (p != null)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.Kill(true);
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                        try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); } catch { }
+                    }
+                }
+                catch { }
+                try { p.Dispose(); } catch { }
+            }
+
+            Console.WriteLine("TorrServer: EcoMode sleep");
+            return true;
+        }
+        finally
+        {
+            _stateLock.Release();
+        }
+    }
+
+    public static async Task<bool> EnsureRunningAsync(CancellationToken ct = default)
+    {
+        if (IsShutdown || string.IsNullOrEmpty(tspath) || !File.Exists(tspath))
+            return false;
+
+        Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+
+        if (!_sleeping && IsProcessRunning)
+            return true;
+
+        await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_sleeping && IsProcessRunning)
+                return true;
+
+            _sleeping = false;
+            if (_wakeSignal.CurrentCount == 0)
+                _wakeSignal.Release();
+        }
+        finally
+        {
+            _stateLock.Release();
+        }
+
+        string echoUrl = $"http://{CoreInit.conf.listen.localhost}:{conf.tsport}/echo";
+        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+
+        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested && !IsShutdown)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, echoUrl);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Basic", CrypTo.Base64($"ts:{tspass}"));
+                using var resp = await _probeClient.SendAsync(req, ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(body))
+                        CachedEcho = body;
+                    return true;
+                }
+            }
+            catch { }
+
+            try { await Task.Delay(150, ct).ConfigureAwait(false); }
+            catch { break; }
+        }
+
+        return IsProcessRunning;
+    }
+
+    static long? TryGetMemoryBytes()
+    {
+        try
+        {
+            var p = tsprocess;
+            if (p != null && !p.HasExited)
+            {
+                p.Refresh();
+                return p.WorkingSet64;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static async Task OnEcoModeAsync(EventEcoMode e)
+    {
+        if (e == null || !e.Matches("torrserver"))
+            return;
+
+        _wakeOnEcho = e.WakeOnEcho;
+
+        if (e.Action == EcoModeAction.Sleep)
+            await SleepAsync(e.Force).ConfigureAwait(false);
+        else if (e.Action == EcoModeAction.Wake)
+            await EnsureRunningAsync().ConfigureAwait(false);
+
+        bool running = IsProcessRunning;
+        e.Subsystems.Add(new EcoSubsystemInfo
+        {
+            id = "torrserver",
+            name = "TorrServer",
+            enabled = !string.IsNullOrEmpty(tspath) && File.Exists(tspath),
+            running = running,
+            sleeping = _sleeping && !running,
+            activeJobs = ActiveRequests,
+            lastActivityUtc = LastActivityUtc,
+            memoryBytes = running ? TryGetMemoryBytes() : 0,
+            note = _sleeping ? (_wakeOnEcho ? "sleeping" : "sleeping (cached /ts/echo)") : $"port {conf?.tsport}"
+        });
+    }
     #endregion
 
     #region loaded
@@ -41,6 +244,7 @@ public class ModInit : IModuleLoaded
 
         updateConf();
         EventListener.UpdateInitFile += updateConf;
+        EventListener.EcoMode += OnEcoModeAsync;
 
         foreach (var m in conf.limit_map)
             CoreInit.conf.WAF.limit_map.Insert(0, m);
@@ -222,31 +426,41 @@ public class ModInit : IModuleLoaded
 
             while (!IsShutdown && File.Exists(tspath))
             {
+                if (_sleeping)
+                {
+                    try { await _wakeSignal.WaitAsync(); } catch { }
+                    continue;
+                }
+
                 if (!CoreInit.Win32NT)
                     await Bash.ComandAsync($"pkill -f ' -p {conf.tsport} '");
 
                 try
                 {
-                    tsprocess = new Process();
-                    tsprocess.StartInfo.UseShellExecute = false;
-                    tsprocess.StartInfo.RedirectStandardOutput = true;
-                    tsprocess.StartInfo.RedirectStandardError = true;
-                    tsprocess.StartInfo.FileName = tspath;
-                    tsprocess.StartInfo.Arguments = $"--httpauth -p {conf.tsport} -d \"{homedir}\"";
+                    var proc = new Process();
+                    proc.StartInfo.UseShellExecute = false;
+                    proc.StartInfo.RedirectStandardOutput = true;
+                    proc.StartInfo.RedirectStandardError = true;
+                    proc.StartInfo.FileName = tspath;
+                    proc.StartInfo.Arguments = $"--httpauth -p {conf.tsport} -d \"{homedir}\"";
 
-                    tsprocess.Start();
+                    proc.Start();
+                    tsprocess = proc;
 
-                    tsprocess.OutputDataReceived += (sender, args) => { };
-                    tsprocess.ErrorDataReceived += (sender, args) => { };
-                    tsprocess.BeginOutputReadLine();
-                    tsprocess.BeginErrorReadLine();
+                    proc.OutputDataReceived += (sender, args) => { };
+                    proc.ErrorDataReceived += (sender, args) => { };
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
 
-                    await tsprocess.WaitForExitAsync();
+                    await proc.WaitForExitAsync();
                 }
                 catch (Exception ex)
                 {
                     Log.Error(ex, "CatchId={CatchId}", "id_7p35pgty");
                 }
+
+                if (_sleeping || IsShutdown)
+                    continue;
 
                 await Task.Delay(10_000);
             }
@@ -260,6 +474,9 @@ public class ModInit : IModuleLoaded
         try
         {
             IsShutdown = true;
+            _sleeping = false;
+            if (_wakeSignal.CurrentCount == 0)
+                _wakeSignal.Release();
             tsprocess?.Kill(true);
         }
         catch (System.Exception ex)
@@ -267,6 +484,7 @@ public class ModInit : IModuleLoaded
             Log.Error(ex, "CatchId={CatchId}", "id_g06k67q3");
         }
 
+        EventListener.EcoMode -= OnEcoModeAsync;
         EventListener.UpdateInitFile -= updateConf;
     }
     #endregion

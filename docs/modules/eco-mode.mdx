@@ -1,0 +1,64 @@
+---
+title: "EcoMode: умное усыпление подсистем при простое"
+sidebarTitle: "EcoMode"
+description: "Снижение потребления RAM и CPU в простое за счёт автоматического усыпления Chromium/Playwright, Firefox/Camoufox, TorrServer и сжатия кэша с ленивым пробуждением по запросу."
+keywords: ["EcoMode", "memory", "RAM", "Chromium", "Playwright", "TorrServer", "sleep", "idle", "GC"]
+---
+
+Модуль **EcoMode** (`Modules/EcoMode`) снижает потребление памяти и CPU в простое, усыпляя тяжёлые дочерние процессы и сжимая кэш внутри работающего Lampac — без остановки контейнера, холодного старта и перерывов в работе веб-интерфейса или Telegram-бота.
+
+<Note>
+  Модуль выключен по умолчанию (`"enable": false` в `manifest.json` и указан в `BaseModule.SkipModules` в `config/base.conf`).
+</Note>
+
+## Как это работает
+
+- **Chromium + Playwright** (`chromiumIdleMinutes`, 10 мин): при отсутствии активных вкладок закрывает браузер и Node-драйвер Playwright, отключает фоновый ping-watchdog, но сохраняет `Chromium.Status`, чтобы провайдеры оставались доступными и прозрачно будили браузер в `NewPageAsync()`.
+- **Firefox / Camoufox** (`firefoxIdleMinutes`, 10 мин): аналогичное усыпление и ленивое пробуждение.
+- **TorrServer** (`torrServerIdleMinutes`, 15 мин): интегрирован через `EventListener.EcoMode`. Усыпляется только при `activeJobs == 0` (активный просмотр торрента никогда не прерывается). При `wakeTorrServerOnEcho: false` проверки `/ts/echo` отвечают из кэша без запуска процесса, а любой реальный запрос `/ts/*` поднимает TorrServer за ~0.3–0.5 сек.
+- **Память .NET (`idleMinutes`, 15 мин):** сжимает `IMemoryCache` (`compactCachePercent`) и выполняет компактную сборку мусора (LOH + Gen2). Healthcheck-пробы (`kube-probe/`, `/ecomode`, `/ts/echo`, `/api/chromium/ping`) не сбрасывают таймер простоя.
+
+## Конфигурация (`init.conf`)
+
+```json
+{
+  "EcoMode": {
+    "enable": true,
+    "idleMinutes": 15,
+    "chromiumIdleMinutes": 10,
+    "firefoxIdleMinutes": 10,
+    "torrServerIdleMinutes": 15,
+    "wakeTorrServerOnEcho": false,
+    "sleepOnStartup": false,
+    "startupGraceSeconds": 20,
+    "compactCacheOnSleep": true,
+    "compactCachePercent": 0.75,
+    "aggressiveGcOnSleep": true,
+    "checkIntervalSeconds": 30
+  }
+}
+```
+
+| Параметр | По умолчанию | Описание |
+| --- | --- | --- |
+| `enable` | `false` | Включает фоновый мониторинг и автоусыпление |
+| `idleMinutes` | `15` | Простой (в минутах) для сжатия кэша и GC (`0` — отключить) |
+| `chromiumIdleMinutes` | `10` | Простой для усыпления Chromium + Playwright (`0` — не трогать) |
+| `firefoxIdleMinutes` | `10` | Простой для усыпления Firefox / Camoufox (`0` — не трогать) |
+| `torrServerIdleMinutes` | `15` | Простой для усыпления TorrServer (`0` — не трогать) |
+| `wakeTorrServerOnEcho` | `false` | Будить ли TorrServer при проверке `/ts/echo` |
+| `sleepOnStartup` | `false` | Усыпить неиспользуемые подсистемы сразу после старта (через `startupGraceSeconds`) |
+| `compactCacheOnSleep` | `true` | Сжимать `IMemoryCache` при входе в сон |
+| `compactCachePercent` | `0.75` | Доля сжимаемых записей `IMemoryCache` (`0.05`–`1.0`) |
+| `aggressiveGcOnSleep` | `true` | Выполнять компактную сборку мусора (LOH + Gen2) при входе в сон |
+| `checkIntervalSeconds` | `30` | Интервал проверки состояния подсистем |
+
+## Веб-интерфейс и API (`/ecomode`, `[Authorization]`)
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/ecomode` | Дашборд состояния памяти, подсистем и журнала событий |
+| `GET` | `/ecomode/api/status` | JSON-статус памяти, таймеров простоя, подсистем и логов |
+| `POST` | `/ecomode/api/sleep` | Ручное усыпление (`{"target":"all"\|"chromium"\|"firefox"\|"torrserver","force":false}`) |
+| `POST` | `/ecomode/api/wake` | Ручное пробуждение (`{"target":"all"\|"chromium"\|"firefox"\|"torrserver"}`) |
+| `POST` | `/ecomode/api/gc` | Немедленное сжатие `IMemoryCache` и сборка мусора |
