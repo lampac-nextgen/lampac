@@ -321,9 +321,11 @@ public partial class ProxyAPI
                                     ext.StartsWith(".ts", StringComparison.OrdinalIgnoreCase) ||
                                     ext.StartsWith(".m4s", StringComparison.OrdinalIgnoreCase);
 
-                                bool ism3u = ext.StartsWith(".m3u", StringComparison.OrdinalIgnoreCase);
+                                bool isBinaryMedia = IsBinaryMediaContentType(contentType);
 
-                                if (!ism3u)
+                                bool ism3u = !isBinaryMedia && ext.StartsWith(".m3u", StringComparison.OrdinalIgnoreCase);
+
+                                if (!ism3u && !isBinaryMedia)
                                 {
                                     if (contentType != null)
                                     {
@@ -343,7 +345,7 @@ public partial class ProxyAPI
                                 {
                                     await ProxyM3u8(httpContext, init, decryptLink, response, contentType, ctsHttp);
                                 }
-                                else if (ext.StartsWith(".mpd", StringComparison.OrdinalIgnoreCase) || contentType?.StartsWith("application/dash+xml") == true)
+                                else if (!isBinaryMedia && (ext.StartsWith(".mpd", StringComparison.OrdinalIgnoreCase) || contentType?.StartsWith("application/dash+xml", StringComparison.OrdinalIgnoreCase) == true))
                                 {
                                     await ProxyMpd(httpContext, init, decryptLink, response, contentType, ctsHttp);
                                 }
@@ -371,6 +373,16 @@ public partial class ProxyAPI
             if (CoreInit.conf.serilog)
                 Serilog.Log.Error(ex, "CatchId={CatchId}", "id_1wmuzgfc");
         }
+    }
+
+    internal static bool IsBinaryMediaContentType(string contentType)
+    {
+        if (string.IsNullOrEmpty(contentType))
+            return false;
+
+        return contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+               contentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+               contentType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool TryResolveByteRange(RangeItemHeaderValue rangeItem, long totalLength, out long start, out long end)

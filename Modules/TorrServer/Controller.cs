@@ -317,9 +317,11 @@ public class TorrServerController : BaseController
 
         requestMessage.Method = HttpMethods.IsGet(request.Method)
             ? HttpMethod.Get
-            : HttpMethods.IsPost(request.Method)
-                ? HttpMethod.Post
-                : new HttpMethod(request.Method);
+            : HttpMethods.IsHead(request.Method)
+                ? HttpMethod.Head
+                : HttpMethods.IsPost(request.Method)
+                    ? HttpMethod.Post
+                    : new HttpMethod(request.Method);
 
         return requestMessage;
     }
