@@ -100,15 +100,19 @@ public static class AniSkipService
             if (root["results"] is not JArray arr)
                 return result;
 
+            var byType = new Dictionary<string, (SkipInterval iv, bool exact)>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var item in arr)
             {
                 string rawType = (item["skipType"]?.Value<string>() ?? "").ToLowerInvariant();
-                string? normType = rawType switch
+                (string? normType, bool exact) = rawType switch
                 {
-                    "op" or "mixed-op" => "op",
-                    "ed" or "mixed-ed" => "ed",
-                    "recap" => "recap",
-                    _ => null
+                    "op" => ("op", true),
+                    "mixed-op" => ("op", false),
+                    "ed" => ("ed", true),
+                    "mixed-ed" => ("ed", false),
+                    "recap" => ("recap", true),
+                    _ => (null, false)
                 };
                 if (normType == null)
                     continue;
@@ -119,15 +123,21 @@ public static class AniSkipService
                 if (start < 0 || end <= start + 3)
                     continue;
 
-                result.Add(new SkipInterval
+                var candidate = new SkipInterval
                 {
                     type = normType,
                     start = Math.Round(start, 2),
                     end = Math.Round(end, 2),
                     source = "aniskip",
                     confidence = 0.95
-                });
+                };
+
+                if (!byType.TryGetValue(normType, out var existing) || (exact && !existing.exact))
+                    byType[normType] = (candidate, exact);
             }
+
+            foreach (var entry in byType.Values)
+                result.Add(entry.iv);
         }
         catch { }
 

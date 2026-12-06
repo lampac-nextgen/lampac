@@ -21,7 +21,7 @@ public static class IntroAnalyzerService
     static readonly ConcurrentDictionary<string, JobInfo> ActiveJobs = new(StringComparer.OrdinalIgnoreCase);
     static readonly HttpClient LocalClient = new(new SocketsHttpHandler
     {
-        AllowAutoRedirect = true,
+        AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
     })
     {
@@ -357,9 +357,13 @@ public static class IntroAnalyzerService
     static async Task<PreparedMedia> PrepareMediaInputAsync(string streamUrl, CancellationToken ct)
     {
         string localUrl = ToLoopbackUrl(streamUrl);
-        bool looksHls = localUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+        bool looksMp4 = localUrl.Contains(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                        localUrl.Contains(".mkv", StringComparison.OrdinalIgnoreCase);
+        bool looksHlsOrProxy = !looksMp4 &&
+                               (localUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                localUrl.Contains("/proxy/", StringComparison.OrdinalIgnoreCase));
 
-        if (looksHls)
+        if (looksHlsOrProxy)
         {
             var fetched = await FetchHlsTextAsync(localUrl, ct).ConfigureAwait(false);
             if (fetched != null)
@@ -440,6 +444,12 @@ public static class IntroAnalyzerService
         try
         {
             string localCall = ToLoopbackUrl(ep.callUrl);
+            if (!string.IsNullOrWhiteSpace(ep.clientUid) &&
+                !localCall.Contains("uid=", StringComparison.OrdinalIgnoreCase))
+            {
+                localCall += (localCall.Contains('?') ? "&" : "?") + "uid=" + Uri.EscapeDataString(ep.clientUid);
+            }
+
             using var req = new HttpRequestMessage(HttpMethod.Get, localCall);
             if (!string.IsNullOrEmpty(ep.cookieHeader))
                 req.Headers.TryAddWithoutValidation("Cookie", ep.cookieHeader);
@@ -454,7 +464,7 @@ public static class IntroAnalyzerService
             if (!string.IsNullOrWhiteSpace(url))
             {
                 ep.streamUrl = url;
-                SkipStore.BindUrl(url, ep.key);
+                SkipStore.BindUrl(url, ep.key, ep.clientUid);
                 return url;
             }
         }
@@ -467,16 +477,38 @@ public static class IntroAnalyzerService
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("X-IntroSkip-Bypass", "1");
+            string current = ToLoopbackUrl(url);
+            for (int hop = 0; hop < 6; hop++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, current);
+                req.Headers.TryAddWithoutValidation("X-IntroSkip-Bypass", "1");
 
-            using var resp = await LocalClient.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
+                using var resp = await LocalClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+
+                if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308 && resp.Headers.Location != null)
+                {
+                    var loc = resp.Headers.Location;
+                    string nextUrl = loc.IsAbsoluteUri ? loc.AbsoluteUri : new Uri(new Uri(current), loc).AbsoluteUri;
+                    current = ToLoopbackUrl(nextUrl);
+                    continue;
+                }
+
+                if (!resp.IsSuccessStatusCode)
+                    return null;
+
+                string? mediaType = resp.Content?.Headers?.ContentType?.MediaType;
+                if (mediaType != null &&
+                    (mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                     mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+                     mediaType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase)))
+                    return null;
+
+                string text = await resp.Content!.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (text.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase))
+                    return (text, new Uri(current));
+
                 return null;
-
-            string text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (text.Contains("#EXTM3U", StringComparison.OrdinalIgnoreCase))
-                return (text, resp.RequestMessage?.RequestUri ?? new Uri(url));
+            }
         }
         catch { }
 

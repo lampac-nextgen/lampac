@@ -6,31 +6,16 @@
 
   var API_BASE = '{localhost}';
   var TOKEN = '{token}';
-  var STORAGE_KEY = 'lampac_introskip_pref_v1';
+  var STORAGE_KEY = 'lampac_introskip_enabled_v1';
 
   var state = {
-    mode: 'both',
-    transitionStyle: 'card',
-    skipOpening: true,
-    skipEnding: true,
-    isCustom: false,
-    serverDefault: {
-      mode: 'both',
-      transitionStyle: 'card',
-      skipOpening: true,
-      skipEnding: true
-    }
+    enabled: true,
+    serverEnabled: true
   };
 
   try {
     var cached = Lampa.Storage.get(STORAGE_KEY, null);
-    if (cached && typeof cached === 'object') {
-      if (cached.mode) state.mode = cached.mode;
-      if (cached.transitionStyle) state.transitionStyle = cached.transitionStyle;
-      if (typeof cached.skipOpening === 'boolean') state.skipOpening = cached.skipOpening;
-      if (typeof cached.skipEnding === 'boolean') state.skipEnding = cached.skipEnding;
-      if (typeof cached.isCustom === 'boolean') state.isCustom = cached.isCustom;
-    }
+    if (typeof cached === 'boolean') state.enabled = cached;
   } catch (e) {}
 
   function getUid() {
@@ -62,23 +47,8 @@
     if (window.Lampa && Lampa.Noty && Lampa.Noty.show) Lampa.Noty.show(msg);
   }
 
-  function styleShortName(style) {
-    if (style === 'blur') return 'Блюр';
-    if (style === 'card') return 'Заглушка';
-    return 'Стык';
-  }
-
-  function modeShortName(mode) {
-    if (mode === 'off') return 'Выкл';
-    if (mode === 'markers') return 'Кнопка';
-    if (mode === 'cut') return 'Вырезка';
-    return 'Авто';
-  }
-
   function formatButtonLabel() {
-    if (state.mode === 'off') return 'Скип: Выкл';
-    if (state.mode === 'markers') return 'Скип: Кнопка';
-    return 'Скип: ' + modeShortName(state.mode) + ' · ' + styleShortName(state.transitionStyle);
+    return state.enabled ? 'Пропуск: Вкл' : 'Пропуск: Выкл';
   }
 
   function refreshAllButtons() {
@@ -86,29 +56,11 @@
     $('.introskip-mode-btn span').text(label);
   }
 
-  function saveLocalState() {
-    try {
-      Lampa.Storage.set(STORAGE_KEY, {
-        mode: state.mode,
-        transitionStyle: state.transitionStyle,
-        skipOpening: state.skipOpening,
-        skipEnding: state.skipEnding,
-        isCustom: state.isCustom
-      });
-    } catch (e) {}
-  }
-
   function applyServerPayload(json) {
     if (!json || typeof json !== 'object') return;
-    if (json.mode) state.mode = json.mode;
-    if (json.transitionStyle) state.transitionStyle = json.transitionStyle;
-    if (typeof json.skipOpening === 'boolean') state.skipOpening = json.skipOpening;
-    if (typeof json.skipEnding === 'boolean') state.skipEnding = json.skipEnding;
-    if (typeof json.isCustom === 'boolean') state.isCustom = json.isCustom;
-    if (json.serverDefault && typeof json.serverDefault === 'object') {
-      state.serverDefault = json.serverDefault;
-    }
-    saveLocalState();
+    if (typeof json.enabled === 'boolean') state.enabled = json.enabled;
+    if (typeof json.serverEnabled === 'boolean') state.serverEnabled = json.serverEnabled;
+    try { Lampa.Storage.set(STORAGE_KEY, state.enabled); } catch (e) {}
     refreshAllButtons();
   }
 
@@ -126,8 +78,12 @@
     );
   }
 
-  function pushPref(payload, toastText) {
-    var body = Object.assign({ uid: getUid() }, payload);
+  function toggleSkip() {
+    var next = !state.enabled;
+    state.enabled = next;
+    try { Lampa.Storage.set(STORAGE_KEY, next); } catch (e) {}
+    refreshAllButtons();
+
     var net = new Lampa.Reguest();
     net.native(
       account(API_BASE + '/introskip/api/client-pref'),
@@ -135,13 +91,13 @@
         try {
           var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
           applyServerPayload(json);
-          if (toastText) notify(toastText);
+          notify(state.enabled ? 'Автопропуск: включён' : 'Автопропуск: выключен (кнопка в плеере активна)');
         } catch (e) {}
       },
       function () {
         notify('IntroSkip: не удалось сохранить на сервере');
       },
-      JSON.stringify(body),
+      JSON.stringify({ uid: getUid(), enabled: next }),
       {
         dataType: 'json',
         type: 'POST',
@@ -151,157 +107,8 @@
     );
   }
 
-  function openModeMenu() {
-    var lastController = Lampa.Controller.enabled().name || 'content';
-
-    var items = [
-      {
-        title: 'Авто: вырезка + кнопка в плеере',
-        subtitle: 'Режим both · работает в Lampa и VLC',
-        selected: state.mode === 'both' && state.isCustom,
-        action: 'mode',
-        value: 'both'
-      },
-      {
-        title: 'Только вырезка потока (VLC / ТВ)',
-        subtitle: 'Режим cut · без кнопки в Lampa',
-        selected: state.mode === 'cut',
-        action: 'mode',
-        value: 'cut'
-      },
-      {
-        title: 'Только кнопка в плеере Lampa',
-        subtitle: 'Режим markers · поток не изменяется',
-        selected: state.mode === 'markers',
-        action: 'mode',
-        value: 'markers'
-      },
-      {
-        title: 'Выключить пропуск',
-        subtitle: 'Режим off · смотреть полностью с OP/ED',
-        selected: state.mode === 'off',
-        action: 'mode',
-        value: 'off'
-      },
-      {
-        title: 'Оверлей: блюр-перемотка + иконка ⏭',
-        subtitle: '2с ускоренного размытого видео без звука',
-        selected: state.transitionStyle === 'blur',
-        action: 'style',
-        value: 'blur'
-      },
-      {
-        title: 'Оверлей: тёмная заглушка + иконка ⏭',
-        subtitle: '2с карточка пропуска (почти 0 CPU)',
-        selected: state.transitionStyle === 'card',
-        action: 'style',
-        value: 'card'
-      },
-      {
-        title: 'Оверлей: грубый стык (без вставки)',
-        subtitle: 'Мгновенная склейка по сегментам',
-        selected: state.transitionStyle === 'hard',
-        action: 'style',
-        value: 'hard'
-      },
-      {
-        title: 'Пропускать: опенинги + эндинги',
-        subtitle: 'OP + ED',
-        selected: state.skipOpening && state.skipEnding,
-        action: 'parts',
-        skipOpening: true,
-        skipEnding: true
-      },
-      {
-        title: 'Пропускать: только опенинги',
-        subtitle: 'Только OP',
-        selected: state.skipOpening && !state.skipEnding,
-        action: 'parts',
-        skipOpening: true,
-        skipEnding: false
-      },
-      {
-        title: 'Пропускать: только эндинги',
-        subtitle: 'Только ED',
-        selected: !state.skipOpening && state.skipEnding,
-        action: 'parts',
-        skipOpening: false,
-        skipEnding: true
-      },
-      {
-        title: 'Сбросить на настройки сервера',
-        subtitle: 'По умолчанию: ' + modeShortName(state.serverDefault.mode) + ' · ' + styleShortName(state.serverDefault.transitionStyle),
-        selected: !state.isCustom,
-        action: 'reset'
-      }
-    ];
-
-    Lampa.Select.show({
-      title: 'IntroSkip — ' + formatButtonLabel(),
-      items: items,
-      onSelect: function (item) {
-        Lampa.Select.close();
-        if (!item) {
-          Lampa.Controller.toggle(lastController);
-          return;
-        }
-
-        if (item.action === 'reset') {
-          state.isCustom = false;
-          pushPref({ reset: true }, 'IntroSkip: настройки сервера');
-        } else if (item.action === 'mode') {
-          state.mode = item.value;
-          state.isCustom = true;
-          saveLocalState();
-          refreshAllButtons();
-          pushPref(
-            {
-              mode: state.mode,
-              transitionStyle: state.transitionStyle,
-              skipOpening: state.skipOpening,
-              skipEnding: state.skipEnding
-            },
-            'IntroSkip: ' + formatButtonLabel()
-          );
-        } else if (item.action === 'style') {
-          state.transitionStyle = item.value;
-          state.isCustom = true;
-          saveLocalState();
-          refreshAllButtons();
-          pushPref(
-            {
-              mode: state.mode,
-              transitionStyle: state.transitionStyle,
-              skipOpening: state.skipOpening,
-              skipEnding: state.skipEnding
-            },
-            'IntroSkip: оверлей — ' + styleShortName(state.transitionStyle)
-          );
-        } else if (item.action === 'parts') {
-          state.skipOpening = !!item.skipOpening;
-          state.skipEnding = !!item.skipEnding;
-          state.isCustom = true;
-          saveLocalState();
-          pushPref(
-            {
-              mode: state.mode,
-              transitionStyle: state.transitionStyle,
-              skipOpening: state.skipOpening,
-              skipEnding: state.skipEnding
-            },
-            'IntroSkip: ' + item.subtitle
-          );
-        }
-
-        Lampa.Controller.toggle(lastController);
-      },
-      onBack: function () {
-        Lampa.Controller.toggle(lastController);
-      }
-    });
-  }
-
   function injectFilterButton(container) {
+    if (!state.serverEnabled) return;
     var $root = container ? $(container) : $('.activity--active');
     if (!$root.length) return;
 
@@ -318,7 +125,7 @@
       var $btn = $('<div class="simple-button simple-button--filter selector introskip-mode-btn"><span></span></div>');
       $btn.find('span').text(formatButtonLabel());
       $btn.on('hover:enter', function () {
-        openModeMenu();
+        toggleSkip();
       });
 
       var $search = $bar.find('.filter--search');
@@ -343,43 +150,13 @@
     }, 80);
   }
 
-  function registerSettings() {
-    if (!Lampa.SettingsApi || !Lampa.SettingsApi.addParam) return;
-    Lampa.SettingsApi.addParam({
-      component: 'player',
-      param: {
-        name: 'introskip_open_menu',
-        type: 'button'
-      },
-      field: {
-        name: 'IntroSkip — пропуск опенингов',
-        description: 'Переключить режим пропуска (вырезка / кнопка / выкл) и стиль оверлея'
-      },
-      onChange: function () {
-        openModeMenu();
-      }
-    });
-  }
-
   function start() {
     fetchPref();
-    registerSettings();
 
     if (Lampa.Listener && Lampa.Listener.follow) {
       Lampa.Listener.follow('activity', function (e) {
         if (e.type === 'start' || e.type === 'active' || e.type === 'build') {
           scheduleInject();
-        }
-      });
-    }
-
-    if (Lampa.Player && Lampa.Player.listener && Lampa.Player.listener.follow) {
-      Lampa.Player.listener.follow('create', function (e) {
-        if (!e || !e.data) return;
-        if (state.mode === 'off' || state.mode === 'cut') {
-          if (e.data.segments && Array.isArray(e.data.segments.skip)) {
-            e.data.segments.skip = [];
-          }
         }
       });
     }

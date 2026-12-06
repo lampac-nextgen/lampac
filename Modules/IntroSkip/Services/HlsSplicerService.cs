@@ -298,7 +298,7 @@ public static class HlsSplicerService
 
             string segUrl = decryptLink != null && !string.IsNullOrEmpty(loopbackProxyPrefix)
                 ? ProxyLink.Encrypt(seg.ResolvedUri, decryptLink, prefix: [loopbackProxyPrefix])
-                : seg.ResolvedUri;
+                : IntroAnalyzerService.ToLoopbackUrl(seg.ResolvedUri);
 
             sb.Append(segUrl).Append('\n');
         }
