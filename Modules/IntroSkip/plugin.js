@@ -47,11 +47,14 @@
     if (window.Lampa && Lampa.Noty && Lampa.Noty.show) Lampa.Noty.show(msg);
   }
 
-  var ICON_SKIP = '<svg style="margin-left:0.55em;flex-shrink:0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 5 11.5 12 3 19 3 5"/><polygon points="12 5 20.5 12 12 19 12 5"/><line x1="21.5" y1="5" x2="21.5" y2="19"/></svg>';
-  var ICON_PLAY = '<svg style="margin-left:0.55em;flex-shrink:0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+  var ICON_SKIP = '<svg style="margin-left:0.55em;flex-shrink:0;pointer-events:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 5 11.5 12 3 19 3 5"/><polygon points="12 5 20.5 12 12 19 12 5"/><line x1="21.5" y1="5" x2="21.5" y2="19"/></svg>';
+  var ICON_PLAY = '<svg style="margin-left:0.55em;flex-shrink:0;pointer-events:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
 
   function renderButtonContent($btn) {
-    $btn.html('<span>Интро</span>' + (state.enabled ? ICON_SKIP : ICON_PLAY));
+    var nextState = state.enabled ? '1' : '0';
+    if ($btn.attr('data-intro-state') === nextState) return;
+    $btn.attr('data-intro-state', nextState);
+    $btn.html('<span style="pointer-events:none">Интро</span>' + (state.enabled ? ICON_SKIP : ICON_PLAY));
   }
 
   function refreshAllButtons() {
@@ -82,7 +85,12 @@
     );
   }
 
+  var lastToggleAt = 0;
   function toggleSkip() {
+    var now = Date.now();
+    if (now - lastToggleAt < 180) return;
+    lastToggleAt = now;
+
     var next = !state.enabled;
     state.enabled = next;
     try { Lampa.Storage.set(STORAGE_KEY, next); } catch (e) {}
@@ -127,9 +135,12 @@
         return;
       }
 
-      var $btn = $('<div class="simple-button simple-button--filter selector introskip-mode-btn"></div>');
+      var $btn = $('<div class="simple-button simple-button--filter selector introskip-mode-btn" style="cursor:pointer;user-select:none"></div>');
       renderButtonContent($btn);
       $btn.on('hover:enter', function () {
+        toggleSkip();
+      });
+      $btn.on('click', function () {
         toggleSkip();
       });
 
@@ -139,8 +150,12 @@
 
       try {
         var enabled = Lampa.Controller.enabled();
-        if (enabled && enabled.name === 'content' && typeof Lampa.Controller.collectionAppend === 'function') {
-          Lampa.Controller.collectionAppend($btn);
+        if (enabled && enabled.name === 'content') {
+          if (typeof Lampa.Controller.collectionAppend === 'function') {
+            Lampa.Controller.collectionAppend($btn);
+          } else if (typeof Lampa.Controller.enable === 'function') {
+            Lampa.Controller.enable('content');
+          }
         }
       } catch (e) {}
     });
