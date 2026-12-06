@@ -285,11 +285,12 @@ internal static class SmartRouterProxy
             foreach (string h in headers)
             {
                 if (h.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase) ||
-                    h.StartsWith("Proxy-Connection:", StringComparison.OrdinalIgnoreCase))
+                    h.StartsWith("Proxy-Connection:", StringComparison.OrdinalIgnoreCase) ||
+                    h.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase))
                     continue;
                 sb.Append(h).Append("\r\n");
             }
-            sb.Append("\r\n");
+            sb.Append("Connection: close\r\n\r\n");
 
             byte[] reqBytes = Encoding.ASCII.GetBytes(sb.ToString());
             await upStream.WriteAsync(reqBytes, ct).ConfigureAwait(false);
