@@ -30,7 +30,7 @@ internal static class SmartRouterProxy
     public static WebProxy CreateWebProxyForOutbound(string outboundId)
     {
         int port = _port > 0 ? _port : (ModInit.conf.routerPort > 0 ? ModInit.conf.routerPort : 10881);
-        var cred = new NetworkCredential($"out/{outboundId.Trim()}", SingBoxProcessManager.SessionPassword);
+        var cred = new NetworkCredential($"out_{outboundId.Trim()}", SingBoxProcessManager.SessionPassword);
         return new WebProxy($"http://127.0.0.1:{port}", false, null, cred);
     }
 
@@ -111,7 +111,17 @@ internal static class SmartRouterProxy
                 string method = parts[0];
                 string target = parts[1];
                 string version = parts[2];
-                (string? providerHint, string? forcedOutbound) = ExtractProxyHint(headers);
+                (bool hasAuth, string? providerHint, string? forcedOutbound) = ExtractProxyHint(headers);
+                if (!hasAuth)
+                {
+                    byte[] authReq = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                        "Proxy-Authenticate: Basic realm=\"SingBox\"\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n");
+                    await clientStream.WriteAsync(authReq, ct).ConfigureAwait(false);
+                    return;
+                }
 
                 if (string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase))
                 {
@@ -530,7 +540,7 @@ internal static class SmartRouterProxy
         return -1;
     }
 
-    static (string? providerHint, string? forcedOutbound) ExtractProxyHint(List<string> headers)
+    static (bool hasAuth, string? providerHint, string? forcedOutbound) ExtractProxyHint(List<string> headers)
     {
         foreach (string h in headers)
         {
@@ -547,16 +557,19 @@ internal static class SmartRouterProxy
                 int colon = decoded.IndexOf(':');
                 string user = colon >= 0 ? decoded[..colon] : decoded;
                 if (string.IsNullOrWhiteSpace(user) || string.Equals(user, "smart", StringComparison.OrdinalIgnoreCase))
-                    return (null, null);
+                    return (true, null, null);
+
+                if (user.StartsWith("out_", StringComparison.OrdinalIgnoreCase))
+                    return (true, null, user[4..].Trim());
 
                 if (user.StartsWith("out/", StringComparison.OrdinalIgnoreCase))
-                    return (null, user[4..].Trim());
+                    return (true, null, user[4..].Trim());
 
-                return (user, null);
+                return (true, user, null);
             }
             catch { }
         }
-        return (null, null);
+        return (false, null, null);
     }
 
     static (string host, int port) ParseHostPort(string target, int defaultPort)

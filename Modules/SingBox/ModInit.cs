@@ -115,7 +115,7 @@ public class ModInit : IModuleLoaded
         {
             bool isExt = SingBoxProcessManager.IsExternalProfile(profile, conf);
             string proxyUrl = isExt
-                ? $"http://out/{profile.id}:{secret}@127.0.0.1:{routerPort}"
+                ? $"http://out_{profile.id}:{secret}@127.0.0.1:{routerPort}"
                 : $"http://{profile.id}:{secret}@127.0.0.1:{inPort}";
             kept.Add(new ProxySettings
             {

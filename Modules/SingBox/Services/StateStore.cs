@@ -15,7 +15,8 @@ internal static class StateStore
     static readonly JsonSerializerSettings JsonSettings = new()
     {
         Formatting = Formatting.Indented,
-        NullValueHandling = NullValueHandling.Ignore
+        NullValueHandling = NullValueHandling.Ignore,
+        ObjectCreationHandling = ObjectCreationHandling.Replace
     };
 
     static SingBoxState _state = new();
@@ -41,7 +42,7 @@ internal static class StateStore
             {
                 try
                 {
-                    var loaded = JsonConvert.DeserializeObject<SingBoxState>(File.ReadAllText(StatePath, Encoding.UTF8));
+                    var loaded = JsonConvert.DeserializeObject<SingBoxState>(File.ReadAllText(StatePath, Encoding.UTF8), JsonSettings);
                     if (loaded != null)
                         _state = NormalizeState(loaded);
                 }
@@ -85,7 +86,7 @@ internal static class StateStore
         lock (Sync)
         {
             string json = JsonConvert.SerializeObject(_state, JsonSettings);
-            return JsonConvert.DeserializeObject<SingBoxState>(json) ?? new SingBoxState();
+            return JsonConvert.DeserializeObject<SingBoxState>(json, JsonSettings) ?? new SingBoxState();
         }
     }
 
