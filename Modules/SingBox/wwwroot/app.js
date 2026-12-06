@@ -514,7 +514,7 @@
         await loadOverview();
       });
       document.getElementById('ins-p-del').addEventListener('click', async function(){
-        await api('/singbox/api/profiles/' + encodeURIComponent(p.id), 'DELETE');
+        await api('/singbox/api/profiles/' + encodeURIComponent(p.id) + '/delete', 'POST');
         selectedNodeId = null;
         box.innerHTML = '';
         toast('VPN удалён');
@@ -566,7 +566,7 @@
     });
     tb.querySelectorAll('[data-p-del]').forEach(function(b){
       b.addEventListener('click', async function(){
-        await api('/singbox/api/profiles/' + encodeURIComponent(b.dataset.pDel), 'DELETE');
+        await api('/singbox/api/profiles/' + encodeURIComponent(b.dataset.pDel) + '/delete', 'POST');
         toast('Профиль удалён');
         await loadOverview();
       });
@@ -676,7 +676,7 @@
     });
     tb.querySelectorAll('[data-b-del]').forEach(function(btn){
       btn.addEventListener('click', async function(){
-        var res = await api('/singbox/api/bindings/' + encodeURIComponent(btn.dataset.bDel), 'DELETE');
+        var res = await api('/singbox/api/bindings/' + encodeURIComponent(btn.dataset.bDel) + '/delete', 'POST');
         bindings = res.bindings || [];
         renderBindings();
       });
@@ -692,7 +692,7 @@
   async function saveFullState() {
     readSmartPolicyFromForm();
     try {
-      var res = await api('/singbox/api/state', 'PUT', appState);
+      var res = await api('/singbox/api/state', 'POST', appState);
       toast(res.ok ? 'Сохранено и применено в sing-box' : ('Сохранено, но sing-box: ' + res.error), !res.ok);
       await loadOverview();
     } catch (e) {
@@ -797,7 +797,7 @@
   document.getElementById('btn-apply-state-json').addEventListener('click', async function(){
     try {
       var parsed = JSON.parse(document.getElementById('txt-state-json').value);
-      var res = await api('/singbox/api/state', 'PUT', parsed);
+      var res = await api('/singbox/api/state', 'POST', parsed);
       toast(res.ok ? 'state.json применён' : res.error, !res.ok);
       await loadOverview();
     } catch (e) { toast('Ошибка JSON: ' + e.message, true); }
@@ -806,14 +806,14 @@
   document.getElementById('btn-apply-custom-cfg').addEventListener('click', async function(){
     try {
       var raw = document.getElementById('txt-singbox-json').value;
-      var res = await api('/singbox/api/config/custom', 'PUT', { json: raw });
+      var res = await api('/singbox/api/config/custom', 'POST', { json: raw });
       toast(res.ok ? 'Custom config.json применён' : res.error, !res.ok);
       await loadOverview();
     } catch (e) { toast(e.message, true); }
   });
 
   document.getElementById('btn-clear-custom-cfg').addEventListener('click', async function(){
-    var res = await api('/singbox/api/config/custom', 'PUT', { json: '' });
+    var res = await api('/singbox/api/config/custom', 'POST', { json: '' });
     toast('Включена автогенерация config.json');
     await loadOverview();
   });

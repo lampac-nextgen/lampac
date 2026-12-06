@@ -137,10 +137,12 @@ public class SingBoxController : BaseController
         });
     }
 
+    [HttpPost]
     [HttpPut]
     [Route("/singbox/api/state")]
-    public async Task<ActionResult> SaveState([FromBody] SingBoxState next, CancellationToken ct)
+    public async Task<ActionResult> SaveState(CancellationToken ct)
     {
+        var next = await ReadBodyAsync<SingBoxState>(ct).ConfigureAwait(false);
         if (next == null)
             return JsonError(400, "empty state");
 
@@ -244,8 +246,9 @@ public class SingBoxController : BaseController
 
     [HttpPost]
     [Route("/singbox/api/profiles")]
-    public async Task<ActionResult> UpsertProfile([FromBody] VpnProfile profile, CancellationToken ct)
+    public async Task<ActionResult> UpsertProfile(CancellationToken ct)
     {
+        var profile = await ReadBodyAsync<VpnProfile>(ct).ConfigureAwait(false);
         if (profile == null)
             return JsonError(400, "empty profile");
 
@@ -285,8 +288,8 @@ public class SingBoxController : BaseController
         return JsonOk(new { ok, error, state = saved });
     }
 
-    [HttpDelete]
-    [Route("/singbox/api/profiles/{id}")]
+    [HttpDelete("/singbox/api/profiles/{id}")]
+    [HttpPost("/singbox/api/profiles/{id}/delete")]
     public async Task<ActionResult> DeleteProfile(string id, CancellationToken ct)
     {
         var saved = StateStore.UpdateState(s =>
@@ -350,8 +353,8 @@ public class SingBoxController : BaseController
         return JsonOk(new { ok = true, state = saved });
     }
 
-    [HttpDelete]
-    [Route("/singbox/api/routes/{id}")]
+    [HttpDelete("/singbox/api/routes/{id}")]
+    [HttpPost("/singbox/api/routes/{id}/delete")]
     public ActionResult DeleteRoute(string id)
     {
         var saved = StateStore.UpdateState(s =>
@@ -397,8 +400,8 @@ public class SingBoxController : BaseController
         return JsonOk(new { ok = true, binding = b, bindings = StateStore.GetBindings() });
     }
 
-    [HttpDelete]
-    [Route("/singbox/api/bindings/{domain}")]
+    [HttpDelete("/singbox/api/bindings/{domain}")]
+    [HttpPost("/singbox/api/bindings/{domain}/delete")]
     public ActionResult DeleteBinding(string domain)
     {
         StateStore.RemoveBinding(domain);
@@ -413,10 +416,12 @@ public class SingBoxController : BaseController
         return JsonOk(new { ok = true, bindings = StateStore.GetBindings() });
     }
 
+    [HttpPost]
     [HttpPut]
     [Route("/singbox/api/config/custom")]
-    public async Task<ActionResult> SaveCustomConfig([FromBody] CustomConfigBody body, CancellationToken ct)
+    public async Task<ActionResult> SaveCustomConfig(CancellationToken ct)
     {
+        var body = await ReadBodyAsync<CustomConfigBody>(ct).ConfigureAwait(false);
         string? raw = string.IsNullOrWhiteSpace(body?.json) ? null : body.json.Trim();
         if (raw != null)
         {
@@ -512,6 +517,25 @@ public class SingBoxController : BaseController
         catch { }
 
         return names.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    async Task<T?> ReadBodyAsync<T>(CancellationToken ct) where T : class
+    {
+        try
+        {
+            using var reader = new StreamReader(Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            string raw = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            return JsonConvert.DeserializeObject<T>(raw, new JsonSerializerSettings
+            {
+                ObjectCreationHandling = ObjectCreationHandling.Replace
+            });
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     ContentResult JsonOk(object data) => new()
