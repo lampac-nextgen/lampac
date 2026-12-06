@@ -19,10 +19,8 @@ namespace OidcAuth
 
         public static string? modpath;
 
-        /// <summary>Module asset installed through LampaWeb's existing deny.js override.</summary>
         public const string DenyAssetPath = "plugins/deny.js";
         const string ManagedHeader = "/* OIDC access screen.";
-        // FileCache resolves plugins/override relative to the process working directory.
         static readonly string OverridePath = Path.GetFullPath(
             Path.Combine("plugins", "override", "deny.js"));
         static readonly string BackupPath = OverridePath + ".before-oidc";
@@ -116,6 +114,8 @@ namespace OidcAuth
 
         void UpdateConf()
         {
+            string? prevAuthority = conf?.authority;
+
             conf = ModuleInvoke.Init("OidcAuth", new OidcAuthConf
             {
                 enable = false,
@@ -125,7 +125,11 @@ namespace OidcAuth
                 publicUrl = "",
                 clientId = "",
                 clientSecret = "",
+                clientAuthMethod = "auto",
                 scopes = "openid profile email",
+                verifyIdTokenSignature = false,
+                bindExistingUid = true,
+                allowDeviceApprove = true,
                 defaultGroup = 0,
                 defaultExpiresDays = 0,
                 unlinkedLog = true,
@@ -136,6 +140,12 @@ namespace OidcAuth
                 }
             });
 
+            if (!string.Equals(prevAuthority?.Trim(), conf.authority?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                OidcDiscovery.ClearCache();
+                JwksVerifier.ClearCache();
+            }
+
             if (CoreInit.conf != null && conf.enable && conf.overrideDeny)
                 CoreInit.conf.accsdb.enable = true;
 
@@ -145,7 +155,6 @@ namespace OidcAuth
             SyncDenyScript();
         }
 
-        /// <summary>Module routes must pass the accsdb gate: /oidc/* carries no known user uid.</summary>
         bool accsdbEvent(EventAccsdb e)
         {
             if (conf.enable &&
