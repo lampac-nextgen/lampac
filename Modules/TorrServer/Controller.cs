@@ -386,6 +386,12 @@ public class TorrServerController : BaseController
         if (user != null)
             response.Headers.CacheControl = "private, no-store";
 
+        if (responseMessage.StatusCode == HttpStatusCode.PartialContent && !response.Headers.ContainsKey("accept-ranges"))
+            response.Headers["accept-ranges"] = "bytes";
+
+        if (HttpMethods.IsHead(context.Request.Method))
+            return;
+
         await using (var responseStream = await responseMessage.Content.ReadAsStreamAsync(context.RequestAborted).ConfigureAwait(false))
         {
             using (var nbuf = new BufferPool())
