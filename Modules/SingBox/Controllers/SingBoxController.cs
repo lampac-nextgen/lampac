@@ -4,6 +4,7 @@ using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 using Shared;
 using Shared.Attributes;
+using Shared.Models.Module.Interfaces;
 using SingBox.Models;
 using SingBox.Services;
 using System;
@@ -11,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,17 +28,15 @@ public class SingBoxController : BaseController
         NullValueHandling = NullValueHandling.Ignore
     };
 
-    static readonly HashSet<string> NonProviderKeys = new(StringComparer.OrdinalIgnoreCase)
+    static readonly Lazy<HashSet<string>> CoreConfKeys = new(() =>
     {
-        "listen", "BaseModule", "accsdb", "WAF", "cache", "Staticache", "pool", "GC",
-        "chromium", "firefox", "rch", "WebSocket", "kit", "serverproxy", "apn", "cub",
-        "posterApi", "online", "sisi", "vast", "KnownProxies", "proxy", "globalproxy",
-        "overrideResponse", "openstat", "LampaWeb", "SingBox", "OidcAuth", "TorrServer",
-        "GStreamer", "DLNA", "Sync", "TimeCode", "Storage", "Telemetry", "AdminPanel",
-        "lowMemoryMode", "serilog", "freeDiskSpace", "defaultOn", "imagelibrary",
-        "exceptionHandlerLogTarget", "exceptionHandlerLogFile", "watcherInit", "disableEng",
-        "omdbapi_key", "corsehost", "DynamicModule", "useDeveloperExceptionPage"
-    };
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in typeof(CoreInit).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            set.Add(p.Name);
+        foreach (var f in typeof(CoreInit).GetFields(BindingFlags.Public | BindingFlags.Instance))
+            set.Add(f.Name);
+        return set;
+    });
 
     public sealed class ImportBody
     {
@@ -71,12 +71,26 @@ public class SingBoxController : BaseController
     [HttpGet]
     [Route("/singbox")]
     public ActionResult Index()
-    {
-        string path = Path.Combine(ModInit.modpath ?? "", "wwwroot", "index.html");
-        if (!System.IO.File.Exists(path))
-            return StatusCode(404, "SingBox UI asset missing");
+        => UiAsset("index.html", "text/html; charset=utf-8");
 
-        return Content(System.IO.File.ReadAllText(path, Encoding.UTF8), "text/html; charset=utf-8");
+    [HttpGet]
+    [Route("/singbox/style.css")]
+    public ActionResult Style()
+        => UiAsset("style.css", "text/css; charset=utf-8");
+
+    [HttpGet]
+    [Route("/singbox/app.js")]
+    public ActionResult Script()
+        => UiAsset("app.js", "application/javascript; charset=utf-8");
+
+    ActionResult UiAsset(string fileName, string contentType)
+    {
+        string path = Path.Combine(ModInit.modpath ?? "", "wwwroot", fileName);
+        if (!System.IO.File.Exists(path))
+            return StatusCode(404, $"SingBox UI asset missing: {fileName}");
+
+        Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+        return Content(System.IO.File.ReadAllText(path, Encoding.UTF8), contentType);
     }
 
     [HttpGet]
@@ -342,7 +356,7 @@ public class SingBoxController : BaseController
         if (string.IsNullOrWhiteSpace(target))
             return JsonError(400, "domain or url is required");
 
-        var binding = await SmartDomainRouter.EnsureSelectedAsync(target, null, forceReprobe: true, ct).ConfigureAwait(false);
+        var binding = await SmartDomainRouter.EnsureSelectedAsync(target, null, forceReprobe: true, waitAll: true, ct: ct).ConfigureAwait(false);
         return JsonOk(new { ok = true, binding, bindings = StateStore.GetBindings() });
     }
 
@@ -412,27 +426,55 @@ public class SingBoxController : BaseController
 
     static List<string> DiscoverLampacProviders()
     {
-        var list = new List<string>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         try
         {
-            if (CoreInit.CurrentConf != null)
+            if (CoreInit.modules != null)
             {
-                foreach (var prop in CoreInit.CurrentConf.Properties())
+                foreach (var mod in CoreInit.modules)
                 {
-                    if (NonProviderKeys.Contains(prop.Name))
+                    if (mod == null || !mod.enable || mod.assembly == null || string.IsNullOrWhiteSpace(mod.name))
                         continue;
-                    if (prop.Value is JObject obj && (obj["host"] != null || obj["enable"] != null || obj["streamproxy"] != null))
-                        list.Add(prop.Name);
+
+                    Type[] types;
+                    try { types = mod.assembly.GetTypes(); }
+                    catch (ReflectionTypeLoadException rtle) { types = rtle.Types.Where(t => t != null).ToArray()!; }
+                    catch { continue; }
+
+                    bool isProviderModule = types.Any(t =>
+                        t.IsClass && !t.IsAbstract && (
+                            typeof(IModuleOnline).IsAssignableFrom(t) ||
+                            typeof(IModuleOnlineAsync).IsAssignableFrom(t) ||
+                            typeof(IModuleSisi).IsAssignableFrom(t) ||
+                            typeof(IModuleSisiAsync).IsAssignableFrom(t)));
+
+                    if (isProviderModule)
+                        names.Add(mod.name);
                 }
             }
         }
         catch { }
 
-        if (list.Count == 0)
-            list.AddRange(["Rezka", "Filmix", "KinoPub", "Alloha", "Collaps", "Kodik", "TmdbProxy", "CubProxy"]);
+        try
+        {
+            if (CoreInit.CurrentConf != null)
+            {
+                var coreKeys = CoreConfKeys.Value;
+                foreach (var prop in CoreInit.CurrentConf.Properties())
+                {
+                    if (coreKeys.Contains(prop.Name))
+                        continue;
 
-        list.Sort(StringComparer.OrdinalIgnoreCase);
-        return list;
+                    if (prop.Value is JObject obj &&
+                        (obj["useproxy"] != null || obj["streamproxy"] != null || obj["useproxystream"] != null || obj["globalnameproxy"] != null))
+                        names.Add(prop.Name);
+                }
+            }
+        }
+        catch { }
+
+        return names.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     ContentResult JsonOk(object data) => new()

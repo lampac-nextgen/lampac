@@ -286,7 +286,7 @@ internal static class SmartRouterProxy
         if (!forceReprobe && !string.IsNullOrWhiteSpace(resolution.OutboundId))
             return resolution.OutboundId;
 
-        var binding = await SmartDomainRouter.EnsureSelectedAsync(probeUrl, resolution.Rule, forceReprobe, ct).ConfigureAwait(false);
+        var binding = await SmartDomainRouter.EnsureSelectedAsync(probeUrl, resolution.Rule, forceReprobe, waitAll: false, ct: ct).ConfigureAwait(false);
         return !string.IsNullOrWhiteSpace(binding.activeOutboundId) ? binding.activeOutboundId : "direct";
     }
 

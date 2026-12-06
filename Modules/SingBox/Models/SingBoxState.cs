@@ -79,6 +79,10 @@ public class SmartRoutingPolicy
 
     public int probeTimeoutMs { get; set; } = 6000;
 
+    public int directGraceMs { get; set; } = 200;
+
+    public int notFoundGraceMs { get; set; } = 800;
+
     public int cooldownSeconds { get; set; } = 120;
 
     public int reprobeIntervalMinutes { get; set; } = 60;

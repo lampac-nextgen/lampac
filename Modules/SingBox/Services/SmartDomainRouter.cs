@@ -104,7 +104,12 @@ internal static class SmartDomainRouter
         return new RouteResolution(ResolvedMode.Smart, null, rule, domain);
     }
 
-    public static async Task<DomainBinding> EnsureSelectedAsync(string url, RouteRule? rule = null, bool forceReprobe = false, CancellationToken ct = default)
+    public static async Task<DomainBinding> EnsureSelectedAsync(
+        string url,
+        RouteRule? rule = null,
+        bool forceReprobe = false,
+        bool waitAll = false,
+        CancellationToken ct = default)
     {
         string domain = ExtractHost(url);
         if (string.IsNullOrEmpty(domain))
@@ -148,7 +153,7 @@ internal static class SmartDomainRouter
                     return existing;
             }
 
-            return await ProbeAllUnlockedAsync(domain, url, state, rule, existing, ct).ConfigureAwait(false);
+            return await ProbeAllUnlockedAsync(domain, url, state, rule, existing, waitAll, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -162,21 +167,140 @@ internal static class SmartDomainRouter
         SingBoxState state,
         RouteRule? rule,
         DomainBinding? previous,
+        bool waitAll,
         CancellationToken ct)
     {
         var candidates = GetCandidates(state, rule);
         int timeoutMs = Math.Clamp(state.smart.probeTimeoutMs, 1000, 30000);
+        int directGraceMs = Math.Clamp(state.smart.directGraceMs, 0, 2000);
+        int notFoundGraceMs = Math.Clamp(state.smart.notFoundGraceMs, 0, 3000);
 
         string normalizedUrl = probeUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             probeUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             ? probeUrl
             : $"https://{domain}/";
 
-        var tasks = candidates.Select(id => ProbeSingleAsync(id, normalizedUrl, state.smart, timeoutMs, ct)).ToArray();
-        RawProbeResult[] rawResults = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var probeCts = waitAll
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+            : new CancellationTokenSource();
+        probeCts.CancelAfter(timeoutMs);
 
+        var pending = candidates
+            .Select(id => ProbeSingleAsync(id, normalizedUrl, state.smart, timeoutMs, probeCts.Token))
+            .ToList();
+
+        if (waitAll)
+        {
+            try
+            {
+                RawProbeResult[] all = await Task.WhenAll(pending).ConfigureAwait(false);
+                return PersistConsensus(domain, normalizedUrl, state, previous, all.ToList(), isFinal: true);
+            }
+            finally
+            {
+                probeCts.Dispose();
+            }
+        }
+
+        bool hasDirectCandidate = candidates.Any(c => string.Equals(c, "direct", StringComparison.OrdinalIgnoreCase));
+        var completed = new List<RawProbeResult>(candidates.Count);
+        DateTimeOffset? firstOkAt = null;
+        DateTimeOffset? firstNotFoundAt = null;
+
+        while (pending.Count > 0)
+        {
+            bool hasOk = firstOkAt.HasValue;
+            bool directDone = !hasDirectCandidate || completed.Any(r => string.Equals(r.OutboundId, "direct", StringComparison.OrdinalIgnoreCase));
+
+            if (hasOk && (!state.smart.preferDirect || directDone))
+                break;
+
+            DateTimeOffset? deadline = null;
+            if (hasOk && state.smart.preferDirect && !directDone)
+                deadline = firstOkAt!.Value.AddMilliseconds(directGraceMs);
+            else if (!hasOk && firstNotFoundAt.HasValue)
+                deadline = firstNotFoundAt.Value.AddMilliseconds(notFoundGraceMs);
+
+            Task? delayTask = null;
+            if (deadline.HasValue)
+            {
+                int remainingMs = (int)(deadline.Value - DateTimeOffset.UtcNow).TotalMilliseconds;
+                if (remainingMs <= 0)
+                    break;
+                delayTask = Task.Delay(remainingMs, ct);
+            }
+
+            Task finished;
+            if (delayTask != null)
+            {
+                var allWait = new List<Task>(pending.Count + 1);
+                allWait.AddRange(pending);
+                allWait.Add(delayTask);
+                finished = await Task.WhenAny(allWait).ConfigureAwait(false);
+                if (ReferenceEquals(finished, delayTask))
+                    break;
+            }
+            else
+            {
+                finished = await Task.WhenAny(pending).ConfigureAwait(false);
+            }
+
+            if (finished is Task<RawProbeResult> probeTask)
+            {
+                pending.Remove(probeTask);
+                RawProbeResult res;
+                try { res = await probeTask.ConfigureAwait(false); }
+                catch (Exception ex) { res = new RawProbeResult("unknown", ProbeClass.Failed, null, timeoutMs, ex.Message); }
+
+                completed.Add(res);
+                if (res.Class == ProbeClass.Ok)
+                    firstOkAt ??= DateTimeOffset.UtcNow;
+                else if (res.Class == ProbeClass.NotFound)
+                    firstNotFoundAt ??= DateTimeOffset.UtcNow;
+            }
+        }
+
+        var fastBinding = PersistConsensus(domain, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0);
+
+        if (pending.Count > 0)
+        {
+            var initialSnapshot = completed.ToList();
+            var remainingTasks = pending.ToList();
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    RawProbeResult[] rest = await Task.WhenAll(remainingTasks).ConfigureAwait(false);
+                    var full = new List<RawProbeResult>(initialSnapshot.Count + rest.Length);
+                    full.AddRange(initialSnapshot);
+                    full.AddRange(rest);
+                    MergeBackgroundConsensus(domain, normalizedUrl, state, full);
+                }
+                catch { }
+                finally
+                {
+                    probeCts.Dispose();
+                }
+            });
+        }
+        else
+        {
+            probeCts.Dispose();
+        }
+
+        return fastBinding;
+    }
+
+    static DomainBinding PersistConsensus(
+        string domain,
+        string normalizedUrl,
+        SingBoxState state,
+        DomainBinding? previous,
+        List<RawProbeResult> results,
+        bool isFinal)
+    {
         (List<string> available, List<ProbeOutcome> outcomes, string? selected) =
-            FinalizeConsensus(state.smart, state.profiles, rawResults.ToList());
+            FinalizeConsensus(state.smart, state.profiles, results);
 
         var binding = previous ?? new DomainBinding { domain = domain };
         binding.probes = outcomes;
@@ -188,14 +312,43 @@ internal static class SmartDomainRouter
         if (!binding.pinnedManually || string.IsNullOrWhiteSpace(binding.activeOutboundId))
             binding.activeOutboundId = selected;
 
-        if (binding.activeOutboundId == null)
-            binding.lastError = "no working outbound found";
-        else
-            binding.lastError = null;
+        binding.lastError = binding.activeOutboundId == null ? "no working outbound found" : null;
 
         StateStore.UpsertBinding(binding);
-        SingBoxProcessManager.AppendLog($"smart probe [{domain}]: active={binding.activeOutboundId ?? "none"}, available=[{string.Join(",", available)}]");
+        SingBoxProcessManager.AppendLog(
+            $"smart probe{(isFinal ? "" : " (fast)")} [{domain}]: active={binding.activeOutboundId ?? "none"}, available=[{string.Join(",", available)}]");
         return binding;
+    }
+
+    static void MergeBackgroundConsensus(
+        string domain,
+        string normalizedUrl,
+        SingBoxState state,
+        List<RawProbeResult> fullResults)
+    {
+        (List<string> available, List<ProbeOutcome> outcomes, string? selected) =
+            FinalizeConsensus(state.smart, state.profiles, fullResults);
+
+        var current = StateStore.GetBinding(domain) ?? new DomainBinding { domain = domain };
+        current.probes = outcomes;
+        current.availableOutbounds = available;
+        current.lastProbeUrl = normalizedUrl;
+        current.lastProbedAt = DateTimeOffset.UtcNow;
+
+        if (!current.pinnedManually)
+        {
+            bool activeStillAvailable = !string.IsNullOrWhiteSpace(current.activeOutboundId) &&
+                available.Contains(current.activeOutboundId, StringComparer.OrdinalIgnoreCase) &&
+                !IsOnCooldown(current, current.activeOutboundId);
+
+            if (!activeStillAvailable)
+                current.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(current, id)) ?? selected;
+        }
+
+        current.lastError = current.activeOutboundId == null ? "no working outbound found" : null;
+        StateStore.UpsertBinding(current);
+        SingBoxProcessManager.AppendLog(
+            $"smart consensus [{domain}]: active={current.activeOutboundId ?? "none"}, available=[{string.Join(",", available)}]");
     }
 
     internal static (List<string> available, List<ProbeOutcome> outcomes, string? selected) FinalizeConsensus(
