@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -26,13 +27,110 @@ namespace OidcAuth.Controllers
         [Route("/oidc/config")]
         public ActionResult Config()
         {
+            bool enabled = IsEnabled(out _);
+            bool adminEnabled = enabled && IsAdminEnabled(out _);
             return JsonOk(new
             {
-                enabled = IsEnabled(out _),
+                enabled,
                 name = ModInit.conf?.name ?? "OIDC",
                 loginPath = "/oidc/login",
-                denyInstalled = ModInit.DenyInstalled()
+                denyInstalled = ModInit.DenyInstalled(),
+                admin = new
+                {
+                    enabled = adminEnabled,
+                    disablePasswordLogin = adminEnabled && (ModInit.conf?.admin?.disablePasswordLogin == true),
+                    loginPath = "/oidc/admin/login",
+                    logoutPath = "/oidc/admin/logout",
+                    statusPath = "/oidc/admin/status",
+                    name = ModInit.conf?.name ?? "OIDC"
+                }
             });
+        }
+
+        [HttpGet]
+        [Route("/oidc/admin/login")]
+        public async Task<ActionResult> AdminLogin(string returnUrl)
+        {
+            if (!IsAdminEnabled(out string? error))
+                return TextError(400, error ?? "oidc admin: disabled");
+
+            DiscoveryDocument? doc = await OidcDiscovery.GetAsync().ConfigureAwait(false);
+            if (doc == null)
+                return TextError(503, "oidc: discovery unavailable");
+
+            string state = OidcFlowService.RandomBase64Url(32);
+            string nonce = OidcFlowService.RandomBase64Url(16);
+            string verifier = OidcFlowService.RandomBase64Url(64);
+
+            PendingFlowStore.Add(state, new PendingFlow
+            {
+                Nonce = nonce,
+                CodeVerifier = verifier,
+                ReturnUrl = SafeReturnUrl(returnUrl, "/adminpanel"),
+                IsAdmin = true
+            });
+
+            string url = OidcFlowService.BuildAuthorizeUrl(
+                doc,
+                ModInit.conf,
+                RedirectBase() + "/oidc/callback",
+                state,
+                nonce,
+                OidcFlowService.CodeChallenge(verifier),
+                AdminPolicyEvaluator.ResolveAdminScopes(ModInit.conf));
+
+            return Redirect(url);
+        }
+
+        [HttpGet]
+        [Route("/oidc/admin/status")]
+        public ActionResult AdminStatus()
+        {
+            string cookieName = AdminCookieName();
+            if (IsAdminEnabled(out _) &&
+                Request.Cookies.TryGetValue(cookieName, out string? token) &&
+                AdminSessionService.TryValidate(token, out var session) &&
+                session != null)
+            {
+                return JsonOk(new
+                {
+                    authenticated = true,
+                    sub = session.sub,
+                    email = session.email,
+                    name = session.name,
+                    expiresAt = DateTimeOffset.FromUnixTimeSeconds(session.exp)
+                });
+            }
+
+            return JsonOk(new { authenticated = false });
+        }
+
+        [HttpGet]
+        [HttpPost]
+        [Route("/oidc/admin/logout")]
+        public async Task<ActionResult> AdminLogout(string returnUrl, bool idp = false)
+        {
+            string cookieName = AdminCookieName();
+            if (Request.Cookies.TryGetValue(cookieName, out string? token))
+                AdminSessionService.Revoke(token);
+
+            Response.Cookies.Delete(cookieName, new CookieOptions { Path = "/", IsEssential = true });
+            Response.Cookies.Delete("accspasswd", new CookieOptions { Path = "/", IsEssential = true });
+
+            if (idp && IsEnabled(out _))
+            {
+                DiscoveryDocument? doc = await OidcDiscovery.GetAsync().ConfigureAwait(false);
+                if (doc?.end_session_endpoint != null)
+                {
+                    string postLogout = RedirectBase() + SafeReturnUrl(returnUrl, "/adminpanel/auth");
+                    string sep = doc.end_session_endpoint.Contains('?') ? "&" : "?";
+                    return Redirect(
+                        $"{doc.end_session_endpoint}{sep}post_logout_redirect_uri={Uri.EscapeDataString(postLogout)}" +
+                        $"&client_id={Uri.EscapeDataString(ModInit.conf.clientId)}");
+                }
+            }
+
+            return Redirect(SafeReturnUrl(returnUrl, "/adminpanel/auth"));
         }
 
         [HttpGet]
@@ -104,6 +202,13 @@ namespace OidcAuth.Controllers
 
                 OidcFlowService.ValidateIdToken(idToken, conf, flow.Nonce);
 
+                JObject? idPayload = null;
+                if (!string.IsNullOrEmpty(idToken))
+                {
+                    try { idPayload = OidcFlowService.JwtPayload(idToken); }
+                    catch { }
+                }
+
                 JObject userinfo = await OidcFlowService.GetUserinfoAsync(doc, accessToken).ConfigureAwait(false);
 
                 string? sub = userinfo.Value<string>("sub");
@@ -113,11 +218,42 @@ namespace OidcAuth.Controllers
                 if (sub.Contains('@'))
                     Console.WriteLine("OidcAuth: sub looks like an email - check provider Subject Mode (hashed user id or UUID, not username/email).");
 
-                string? email = userinfo.Value<string>("email");
+                string? email = userinfo.Value<string>("email") ?? idPayload?.Value<string>("email");
                 string? username = FirstNonEmpty(
                     userinfo.Value<string>("preferred_username"),
                     userinfo.Value<string>("nickname"),
-                    userinfo.Value<string>("name"));
+                    userinfo.Value<string>("name"),
+                    idPayload?.Value<string>("preferred_username"),
+                    idPayload?.Value<string>("name"));
+
+                if (flow.IsAdmin)
+                {
+                    if (!IsAdminEnabled(out string? adminErr))
+                        return TextError(403, adminErr ?? "oidc admin: disabled");
+
+                    var access = AdminPolicyEvaluator.Evaluate(conf.admin, userinfo, idPayload);
+                    if (!access.Allowed)
+                    {
+                        Console.WriteLine($"OidcAuth: admin access denied for sub={sub} ({access.Reason})");
+                        return AdminDeniedPage();
+                    }
+
+                    int sessionHours = conf.admin.sessionHours > 0 ? conf.admin.sessionHours : 24;
+                    string sessionToken = AdminSessionService.CreateToken(sub, email, username, sessionHours);
+                    bool secure = Request.IsHttps || RedirectBase().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+                    Response.Cookies.Append(AdminCookieName(), sessionToken, new CookieOptions
+                    {
+                        HttpOnly = true,
+                        Secure = secure,
+                        SameSite = SameSiteMode.Lax,
+                        IsEssential = true,
+                        Path = "/",
+                        MaxAge = TimeSpan.FromHours(Math.Clamp(sessionHours, 1, 24 * 180))
+                    });
+
+                    return Redirect(SafeReturnUrl(flow.ReturnUrl, "/adminpanel"));
+                }
 
                 (string uid, _) = AccsdbUserSync.ResolveOrRegister(conf, sub, email, username);
 
@@ -260,6 +396,52 @@ namespace OidcAuth.Controllers
             return Content(html, "text/html; charset=utf-8");
         }
 
+        ContentResult AdminDeniedPage()
+        {
+            string preferred = Request.Headers.AcceptLanguage.ToString().Split(',')[0];
+            bool ru = preferred.StartsWith("ru", StringComparison.OrdinalIgnoreCase);
+            string title = ru ? "Доступ запрещён" : "Access denied";
+            string msg = ru
+                ? "У вашей учётной записи OIDC нет прав администратора Lampac."
+                : "Your OIDC account does not have Lampac administrator permissions.";
+            string back = ru ? "На главную" : "Back to home";
+
+            string html = $"<!doctype html><html lang=\"{(ru ? "ru" : "en")}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><body style=\"background:#0c0e12;color:#e8ecf2;font:16px system-ui;display:grid;place-items:center;min-height:90vh;text-align:center\"><div><h1 style=\"margin:0 0 12px\">{title}</h1><p style=\"color:#9aa4b2;margin:0 0 20px\">{msg}</p><a href=\"/\" style=\"color:#6ea8fe\">{back}</a></div></body></html>";
+            return new ContentResult
+            {
+                Content = html,
+                ContentType = "text/html; charset=utf-8",
+                StatusCode = 403
+            };
+        }
+
+        static bool IsAdminEnabled(out string? error)
+        {
+            if (!IsEnabled(out error))
+                return false;
+
+            var admin = ModInit.conf?.admin;
+            if (admin == null || !admin.enable)
+            {
+                error = "oidc admin: disabled";
+                return false;
+            }
+
+            if (!AdminPolicyEvaluator.HasAnyRule(admin))
+            {
+                error = "oidc admin: no allowlist configured";
+                return false;
+            }
+
+            return true;
+        }
+
+        static string AdminCookieName()
+        {
+            string? name = ModInit.conf?.admin?.cookieName?.Trim();
+            return string.IsNullOrEmpty(name) ? "oidc_admin" : name;
+        }
+
         static bool IsEnabled(out string? error)
         {
             error = null;
@@ -289,15 +471,15 @@ namespace OidcAuth.Controllers
             return $"{Request.Scheme}://{Request.Host}";
         }
 
-        static string SafeReturnUrl(string? returnUrl)
+        static string SafeReturnUrl(string? returnUrl, string fallback = "/")
         {
             if (string.IsNullOrWhiteSpace(returnUrl))
-                return "/";
+                return fallback;
 
             returnUrl = returnUrl.Trim();
 
             if (!returnUrl.StartsWith('/') || returnUrl.StartsWith("//"))
-                return "/";
+                return fallback;
 
             return returnUrl;
         }
