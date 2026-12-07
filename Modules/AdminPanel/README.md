@@ -15,6 +15,8 @@
 
 Страница **`/adminpanel/auth`** сохраняет пароль в cookie **`accspasswd`** (срок **180 дней**, **`path=/`**, **`SameSite=Lax`**, в HTTPS добавляется **`Secure`**).
 
+Если включён модуль **`OidcAuth`** с секцией **`admin.enable: true`**, на странице входа автоматически появляется кнопка входа через OIDC (`/oidc/admin/login`), а при `admin.disablePasswordLogin: true` вход по паролю `accspasswd` полностью отключается.
+
 Панель дергает API с **`credentials: 'same-origin'`**, поэтому cookie должна быть установлена для того же origin, что и сервер Lampac.
 
 ### Файл `passwd` (root-пароль)
