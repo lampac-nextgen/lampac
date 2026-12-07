@@ -17,7 +17,7 @@ namespace Core.Controllers;
 public class ApiController : BaseController
 {
     #region Version / Headers / geo / myip
-    const string versionName = "LOTR: The Fellowship of the Ring";
+    const string versionName = "LOTR: The Two Towers";
     static readonly string versionHash = CrypTo.md5File("Shared.dll");
 
     static object GetBuildInfo()
@@ -110,7 +110,7 @@ public class ApiController : BaseController
             if (type == "build")
                 return Content(System.Text.Json.JsonSerializer.Serialize(GetBuildInfo()), "application/json; charset=utf-8");
 
-            return Redirect("https://youtu.be/N4xV2RIlMi4?si=ldpuG-KlRPfZKz_m");
+            return Redirect("https://youtu.be/-Isf92cOzZY?si=MNdYIzblNYzuU69k");
         }
 
         return StatusCode(404);

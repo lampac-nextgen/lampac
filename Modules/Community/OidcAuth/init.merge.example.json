@@ -11,6 +11,21 @@
     "defaultGroup": 0,
     "defaultExpiresDays": 0,
     "unlinkedLog": true,
+    "admin": {
+      "enable": false,
+      "disablePasswordLogin": false,
+      "cookieName": "oidc_admin",
+      "sessionHours": 24,
+      "groupsClaim": "groups",
+      "scopes": "",
+      "allowedGroups": [
+        "admins"
+      ],
+      "allowedEmails": [],
+      "allowedSubjects": [],
+      "allowedDomains": [],
+      "requireVerifiedEmail": true
+    },
     "limit_map": [
       {
         "pattern": "^/oidc/",

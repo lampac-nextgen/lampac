@@ -86,48 +86,58 @@ public class VideoseedController : BaseOnlineController
                         return default;
 
                     string seasonLink = $"{host}/lite/videoseed?{serialQuery}&s={s}";
-                    var translations = season.translation_iframe?.Count > 0
-                        ? season.translation_iframe
-                        : cache.Value.translation_iframe;
+                    var episodeVoices = videos.ToDictionary(
+                        i => i.Key,
+                        i => EpisodeVoices(i.Value),
+                        StringComparer.OrdinalIgnoreCase
+                    );
 
-                    VoiceTpl vtpl = null;
-                    string selectedVoice = voice;
-                    string activeVoice = selectedVoice;
+                    var voices = episodeVoices.Values.SelectMany(i => i)
+                        .GroupBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
+                        .Select(i => i.First())
+                        .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
 
-                    if (string.IsNullOrEmpty(activeVoice))
+                    var labels = voices.GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(i => i.Key, i => i.Count(), StringComparer.OrdinalIgnoreCase);
+
+                    string selectedId = null;
+                    if (!string.IsNullOrEmpty(voice))
                     {
-                        activeVoice = videos
-                            .OrderBy(i => SortNumber(i.Key))
-                            .ThenBy(i => i.Key, StringComparer.OrdinalIgnoreCase)
-                            .FirstOrDefault()
-                            .Value?
-                            .short_translation;
+                        var selected = voices.FirstOrDefault(i => string.Equals(i.Id, voice, StringComparison.OrdinalIgnoreCase));
+                        if (string.IsNullOrEmpty(selected.Id))
+                        {
+                            // Compatibility with previously saved short-name links.
+                            var matches = voices.Where(i => string.Equals(i.Name, voice, StringComparison.OrdinalIgnoreCase)).ToList();
+                            if (matches.Count != 1)
+                                return default;
+
+                            selected = matches[0];
+                        }
+
+                        selectedId = selected.Id;
                     }
 
-                    if (translations?.Count > 0)
+                    VoiceTpl vtpl = null;
+                    if (voices.Count > 0)
                     {
-                        var voices = translations
-                            .Select(i => i.Value?.short_name ?? i.Value?.name ?? i.Key)
-                            .Where(i => !string.IsNullOrEmpty(i))
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .OrderBy(i => i, StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-
-                        if (voices.Count > 0)
+                        if (string.IsNullOrEmpty(selectedId))
                         {
-                            if (!voices.Any(i => string.Equals(i, activeVoice, StringComparison.OrdinalIgnoreCase)))
-                                activeVoice = null;
+                            var first = videos.OrderBy(i => SortNumber(i.Key))
+                                .ThenBy(i => i.Key, StringComparer.OrdinalIgnoreCase).First().Value;
+                            selectedId = voices.FirstOrDefault(i => i.Id == first?.translations_id).Id
+                                ?? voices.FirstOrDefault(i => string.Equals(i.Name, first?.short_translation, StringComparison.OrdinalIgnoreCase)).Id
+                                ?? voices[0].Id;
+                        }
 
-                            vtpl = new VoiceTpl(voices.Count);
+                        vtpl = new VoiceTpl(voices.Count);
 
-                            foreach (string voiceName in voices)
-                            {
-                                vtpl.Append(
-                                    voiceName,
-                                    string.Equals(activeVoice, voiceName, StringComparison.OrdinalIgnoreCase),
-                                    $"{seasonLink}&voice={HttpUtility.UrlEncode(voiceName)}"
-                                );
-                            }
+                        foreach (var item in voices)
+                        {
+                            string label = labels[item.Name] > 1 ? $"{item.Name} ({item.Id})" : item.Name;
+                            vtpl.Append(label, string.Equals(selectedId, item.Id, StringComparison.OrdinalIgnoreCase),
+                                $"{seasonLink}&voice={HttpUtility.UrlEncode(item.Id)}");
                         }
                     }
 
@@ -137,27 +147,44 @@ public class VideoseedController : BaseOnlineController
                         .OrderBy(i => SortNumber(i.Key))
                         .ThenBy(i => i.Key, StringComparer.OrdinalIgnoreCase))
                     {
-                        if (video.Value == null || string.IsNullOrEmpty(video.Value.iframe))
+                        if (video.Value == null)
                             continue;
 
                         string selectedIframe = video.Value.iframe;
-                        string fallbackVoice = selectedVoice;
+                        string linkVoice = null;
+                        string linkLabel = null;
+                        string displayVoice = null;
 
-                        if (!string.IsNullOrEmpty(selectedVoice) && video.Value.translation_iframe?.Count > 0)
+                        if (!string.IsNullOrEmpty(selectedId))
                         {
-                            var translation = FindTranslation(video.Value.translation_iframe, selectedVoice);
+                            var variants = episodeVoices[video.Key];
+                            var translation = variants.FirstOrDefault(i => string.Equals(i.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+                            if (string.IsNullOrEmpty(translation.Iframe))
+                                continue;
 
-                            if (!string.IsNullOrEmpty(translation?.iframe))
+                            selectedIframe = translation.Iframe;
+                            var menuVoice = voices.First(i => string.Equals(i.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+                            displayVoice = labels[menuVoice.Name] > 1 ? $"{menuVoice.Name} ({menuVoice.Id})" : menuVoice.Name;
+
+                            // An iframe can contain several streams even with default_audio_id.
+                            // Never pick the first stream when another translation is requested.
+                            if (variants.Count > 1 || (!string.IsNullOrEmpty(voice) && !string.Equals(translation.Id, video.Value.translations_id, StringComparison.OrdinalIgnoreCase)))
                             {
-                                selectedIframe = translation.iframe;
-                                fallbackVoice = null;
+                                linkLabel = translation.FullName;
+                                if (variants.Count(i => string.Equals(i.Name, translation.Name, StringComparison.OrdinalIgnoreCase)) == 1)
+                                    linkVoice = translation.Name;
                             }
                         }
 
-                        string link = accsArgs($"{host}/lite/videoseed/video/{AesTo.Encrypt(selectedIframe)}");
+                        if (string.IsNullOrEmpty(selectedIframe))
+                            continue;
 
-                        if (!string.IsNullOrEmpty(fallbackVoice))
-                            link += $"&voice={HttpUtility.UrlEncode(fallbackVoice)}";
+                        string link = $"{host}/lite/videoseed/video/{AesTo.Encrypt(selectedIframe)}";
+                        if (!string.IsNullOrEmpty(linkLabel))
+                            link += $"?voiceLabel={HttpUtility.UrlEncode(linkLabel)}";
+                        if (!string.IsNullOrEmpty(linkVoice))
+                            link += (link.Contains('?') ? "&" : "?") + $"voice={HttpUtility.UrlEncode(linkVoice)}";
+                        link = accsArgs(link);
 
                         string streamlink = link + (link.Contains('?') ? "&play=true" : "?play=true");
 
@@ -169,6 +196,7 @@ public class VideoseedController : BaseOnlineController
                             link + "#.m3u8",
                             "call",
                             streamlink: streamlink,
+                            voice_name: displayVoice,
                             vast: init.vast
                         );
                     }
@@ -215,7 +243,7 @@ public class VideoseedController : BaseOnlineController
     #region Video
     [HttpGet]
     [Route("lite/videoseed/video/{*iframe}")]
-    async public Task<ActionResult> Video(string iframe, string voice, bool play = false)
+    async public Task<ActionResult> Video(string iframe, string voice, bool play = false, string voiceLabel = null)
     {
         if (await IsRequestBlocked(rch: false))
             return badInitMsg;
@@ -302,7 +330,16 @@ public class VideoseedController : BaseOnlineController
 
         string location;
 
-        if (!string.IsNullOrEmpty(voice))
+        if (!string.IsNullOrEmpty(voiceLabel))
+        {
+            location = ExactVoiceLocation(cache.Value, voiceLabel);
+            if (string.IsNullOrEmpty(location) && !string.IsNullOrEmpty(voice))
+                location = ExactVoiceLocation(cache.Value, voice);
+
+            if (string.IsNullOrEmpty(location))
+                return OnError("voice_location");
+        }
+        else if (!string.IsNullOrEmpty(voice))
         {
             location = Regex.Match(
                 cache.Value,
@@ -479,14 +516,24 @@ public class VideoseedController : BaseOnlineController
             return;
 
         target.translation_iframe ??= new Dictionary<string, Translation>(StringComparer.OrdinalIgnoreCase);
+        string id = source.translations_id;
+        if (!string.IsNullOrEmpty(id) &&
+            (target.translation_iframe.Values.Any(i => TranslationId(i?.iframe) == id) ||
+             source.translation_iframe?.Values.Any(i => TranslationId(i?.iframe) == id) == true))
+            return;
 
-        if (!target.translation_iframe.ContainsKey(voiceName))
+        string key = string.IsNullOrEmpty(id) ? voiceName : $"{voiceName} ({id})";
+        if (!target.translation_iframe.ContainsKey(key))
         {
-            target.translation_iframe[voiceName] = new Translation
+            string iframe = source.iframe;
+            if (!string.IsNullOrEmpty(id) && string.IsNullOrEmpty(TranslationId(iframe)))
+                iframe += (iframe.Contains('?') ? "&" : "?") + $"default_audio_id={HttpUtility.UrlEncode(id)}";
+
+            target.translation_iframe[key] = new Translation
             {
                 name = voiceName,
                 short_name = voiceName,
-                iframe = source.iframe
+                iframe = iframe
             };
         }
     }
@@ -524,18 +571,63 @@ public class VideoseedController : BaseOnlineController
         }
     }
 
-    static Translation FindTranslation(Dictionary<string, Translation> translations, string voice)
+    static string TranslationId(string iframe)
     {
-        if (translations == null || string.IsNullOrEmpty(voice))
+        return Uri.TryCreate(iframe, UriKind.Absolute, out var uri)
+            ? HttpUtility.ParseQueryString(uri.Query)["default_audio_id"]
+            : null;
+    }
+
+    static List<(string Id, string Name, string FullName, string Iframe)> EpisodeVoices(Episode episode)
+    {
+        var result = new List<(string Id, string Name, string FullName, string Iframe)>();
+        if (episode == null)
+            return result;
+
+        if (episode.translation_iframe != null)
+        {
+            foreach (var pair in episode.translation_iframe)
+            {
+                var translation = pair.Value;
+                if (string.IsNullOrEmpty(translation?.iframe))
+                    continue;
+
+                string name = translation.short_name ?? translation.name ?? pair.Key;
+                string fullName = translation.name ?? pair.Key;
+                string id = TranslationId(translation.iframe) ?? ("name:" + fullName);
+                if (!string.IsNullOrEmpty(name) && !result.Any(i => string.Equals(i.Id, id, StringComparison.OrdinalIgnoreCase)))
+                    result.Add((id, name, fullName, translation.iframe));
+            }
+        }
+
+        if (!string.IsNullOrEmpty(episode.short_translation) && !string.IsNullOrEmpty(episode.iframe))
+        {
+            string id = episode.translations_id;
+            if (string.IsNullOrEmpty(id))
+                id = result.FirstOrDefault(i => string.Equals(i.Name, episode.short_translation, StringComparison.OrdinalIgnoreCase)).Id
+                    ?? ("name:" + episode.short_translation);
+
+            if (!result.Any(i => string.Equals(i.Id, id, StringComparison.OrdinalIgnoreCase)))
+                result.Add((id, episode.short_translation, episode.short_translation, episode.iframe));
+        }
+
+        return result;
+    }
+
+    static string ExactVoiceLocation(string json, string voice)
+    {
+        if (string.IsNullOrEmpty(voice))
             return null;
 
-        return translations
-            .FirstOrDefault(i => string.Equals(
-                i.Value?.short_name ?? i.Value?.name ?? i.Key,
-                voice,
-                StringComparison.OrdinalIgnoreCase
-            ))
-            .Value;
+        var matches = Regex.Matches(json,
+            "\\{" + Regex.Escape(voice) + "\\} ?(https?://[^\\;\\{\"\n\r\t ]+\\.m3u8)",
+            RegexOptions.IgnoreCase).Cast<Match>()
+            .Select(i => i.Groups[1].Value)
+            .Distinct(StringComparer.Ordinal)
+            .Take(2)
+            .ToList();
+
+        return matches.Count == 1 ? matches[0] : null;
     }
     #endregion
 
