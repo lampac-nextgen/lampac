@@ -120,6 +120,7 @@ public partial class ProxyAPI
 
                     long cacheLength = _fileLength;
                     string cachePath = fileWatcher.OutFile(md5key);
+                    bool isHead = HttpMethods.IsHead(httpContext.Request.Method);
 
                     if (RangeHeaderValue.TryParse(httpContext.Request.Headers["Range"], out var range))
                     {
@@ -132,18 +133,12 @@ public partial class ProxyAPI
 
                         if (rangeItem != null)
                         {
-                            long start = rangeItem.From ?? 0;
-                            long end = rangeItem.To ?? (cacheLength - 1);
-
-                            if (start >= cacheLength)
+                            if (!TryResolveByteRange(rangeItem, cacheLength, out long start, out long end))
                             {
                                 httpContext.Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
                                 httpContext.Response.Headers["content-range"] = $"bytes */{cacheLength}";
                                 return;
                             }
-
-                            if (end >= cacheLength)
-                                end = cacheLength - 1;
 
                             long length = end - start + 1;
 
@@ -151,7 +146,8 @@ public partial class ProxyAPI
                             httpContext.Response.Headers["content-range"] = $"bytes {start}-{end}/{cacheLength}";
                             httpContext.Response.ContentLength = length;
 
-                            await httpContext.Response.SendFileAsync(cachePath, start, length, ctsHttp.Token).ConfigureAwait(false);
+                            if (!isHead)
+                                await httpContext.Response.SendFileAsync(cachePath, start, length, ctsHttp.Token).ConfigureAwait(false);
                             return;
                         }
                     }
@@ -159,7 +155,8 @@ public partial class ProxyAPI
                     if (cacheLength > 0)
                         httpContext.Response.ContentLength = cacheLength;
 
-                    await httpContext.Response.SendFileAsync(cachePath, ctsHttp.Token).ConfigureAwait(false);
+                    if (!isHead)
+                        await httpContext.Response.SendFileAsync(cachePath, ctsHttp.Token).ConfigureAwait(false);
                     return;
                 }
             }
@@ -328,9 +325,11 @@ public partial class ProxyAPI
                                     ext.StartsWith(".ts", StringComparison.OrdinalIgnoreCase) ||
                                     ext.StartsWith(".m4s", StringComparison.OrdinalIgnoreCase);
 
-                                bool ism3u = ext.StartsWith(".m3u", StringComparison.OrdinalIgnoreCase);
+                                bool isBinaryMedia = IsBinaryMediaContentType(contentType);
 
-                                if (!ism3u)
+                                bool ism3u = !isBinaryMedia && ext.StartsWith(".m3u", StringComparison.OrdinalIgnoreCase);
+
+                                if (!ism3u && !isBinaryMedia)
                                 {
                                     if (contentType != null)
                                     {
@@ -341,11 +340,16 @@ public partial class ProxyAPI
                                     }
                                 }
 
-                                if (!ists && ism3u)
+                                if (HttpMethods.IsHead(httpContext.Request.Method))
+                                {
+                                    httpContext.Response.Headers["PX-Cache"] = cacheStream.uriKey != null ? "MISS" : "BYPASS";
+                                    await CopyProxyHttpResponse(httpContext, response, null, ctsHttp.Token).ConfigureAwait(false);
+                                }
+                                else if (!ists && ism3u)
                                 {
                                     await ProxyM3u8(httpContext, init, decryptLink, response, contentType, ctsHttp);
                                 }
-                                else if (ext.StartsWith(".mpd", StringComparison.OrdinalIgnoreCase) || contentType?.StartsWith("application/dash+xml") == true)
+                                else if (!isBinaryMedia && (ext.StartsWith(".mpd", StringComparison.OrdinalIgnoreCase) || contentType?.StartsWith("application/dash+xml", StringComparison.OrdinalIgnoreCase) == true))
                                 {
                                     await ProxyMpd(httpContext, init, decryptLink, response, contentType, ctsHttp);
                                 }
@@ -373,6 +377,48 @@ public partial class ProxyAPI
             if (CoreInit.conf.serilog)
                 Serilog.Log.Error(ex, "CatchId={CatchId}", "id_1wmuzgfc");
         }
+    }
+
+    internal static bool IsBinaryMediaContentType(string contentType)
+    {
+        if (string.IsNullOrEmpty(contentType))
+            return false;
+
+        return contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+               contentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ||
+               contentType.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool TryResolveByteRange(RangeItemHeaderValue rangeItem, long totalLength, out long start, out long end)
+    {
+        start = 0;
+        end = -1;
+
+        if (rangeItem == null || totalLength <= 0)
+            return false;
+
+        if (rangeItem.From.HasValue)
+        {
+            start = rangeItem.From.Value;
+            if (start < 0 || start >= totalLength)
+                return false;
+
+            end = rangeItem.To.HasValue ? Math.Min(rangeItem.To.Value, totalLength - 1) : (totalLength - 1);
+            return end >= start;
+        }
+
+        if (rangeItem.To.HasValue)
+        {
+            long suffixLength = rangeItem.To.Value;
+            if (suffixLength <= 0)
+                return false;
+
+            start = Math.Max(0, totalLength - suffixLength);
+            end = totalLength - 1;
+            return true;
+        }
+
+        return false;
     }
 
     static bool SafeProxyUri(string uri)
