@@ -1,11 +1,11 @@
 ---
-title: "Community: Telegram-авторизация в Lampac"
+title: "Community: авторизация через Telegram и OIDC в Lampac"
 sidebarTitle: "Community"
-description: "Обзор модулей TelegramAuth, TelegramAuthBot и QRAuth: вход в Lampac через Telegram вместо пароля."
-keywords: ["TelegramAuth", "TelegramAuthBot", "QRAuth", "Lampac Telegram", "accsdb"]
+description: "Обзор модулей TelegramAuth, TelegramAuthBot, QRAuth и OidcAuth: вход в Lampac через Telegram или OpenID Connect вместо пароля."
+keywords: ["TelegramAuth", "TelegramAuthBot", "QRAuth", "OidcAuth", "OIDC", "Lampac Telegram", "accsdb"]
 ---
 
-Папка `Modules/Community/` содержит модули входа в Lampac через Telegram. Есть два независимых варианта: связка TelegramAuth + TelegramAuthBot и самостоятельный модуль QRAuth.
+Папка `Modules/Community/` содержит модули входа в Lampac через Telegram и OpenID Connect (OIDC). Есть три независимых варианта: связка TelegramAuth + TelegramAuthBot, самостоятельный модуль QRAuth и модуль OidcAuth.
 
 ## TelegramAuth и TelegramAuthBot
 
@@ -56,4 +56,16 @@ API-таблицы: [справочник Telegram](/api/telegram). Уведом
 
 <Note>
   QRAuth выключен по умолчанию: `"enable": false` в `manifest.json`. Не включайте его вместе с Telegram-гейтом (`LampaWeb.telegramAuthGate`): гейт подменяет `deny.js`, и экран QRAuth не показывается.
+</Note>
+
+## OidcAuth
+
+Вход через любой OpenID Connect провайдер (Authelia, Authentik, Keycloak, Pocket ID и др.) поверх стандартного `accsdb` и `users.json`.
+
+<Card title="OidcAuth" href="/modules/oidc-auth" icon="shield-check" horizontal>
+  Кнопка редиректа в IdP с PKCE, локально генерируемый SVG QR-код, подтверждение QR с уже авторизованного устройства, опциональная проверка JWKS и сохранение существующего UID
+</Card>
+
+<Note>
+  OidcAuth выключен по умолчанию (`"enable": false` в `manifest.json`). При включении автоматически активирует `accsdb.enable` и устанавливает свой экран входа в `plugins/override/deny.js`.
 </Note>
