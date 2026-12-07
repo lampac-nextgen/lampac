@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Shared.Models.Module;
 
 namespace OidcAuth.Models;
@@ -33,4 +34,31 @@ public class OidcAuthConf : ModuleBaseConf
 
     /// <summary>Log created accounts to logs/oidc/unlinked.log (source of sub for manual linking)</summary>
     public bool unlinkedLog { get; set; } = true;
+
+    public OidcAdminConf admin { get; set; } = new();
+}
+
+public class OidcAdminConf
+{
+    public bool enable { get; set; }
+
+    public bool disablePasswordLogin { get; set; }
+
+    public string cookieName { get; set; } = "oidc_admin";
+
+    public int sessionHours { get; set; } = 24;
+
+    public string groupsClaim { get; set; } = "groups";
+
+    public string scopes { get; set; } = "";
+
+    public List<string> allowedGroups { get; set; } = new();
+
+    public List<string> allowedEmails { get; set; } = new();
+
+    public List<string> allowedSubjects { get; set; } = new();
+
+    public List<string> allowedDomains { get; set; } = new();
+
+    public bool requireVerifiedEmail { get; set; } = true;
 }

@@ -27,14 +27,17 @@ namespace OidcAuth.Services
         public static string CodeChallenge(string codeVerifier)
             => Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
 
-        public static string BuildAuthorizeUrl(DiscoveryDocument doc, OidcAuthConf conf, string redirectUri, string state, string nonce, string codeChallenge)
+        public static string BuildAuthorizeUrl(DiscoveryDocument doc, OidcAuthConf conf, string redirectUri, string state, string nonce, string codeChallenge, string? scopesOverride = null)
         {
+            string scope = !string.IsNullOrWhiteSpace(scopesOverride)
+                ? scopesOverride.Trim()
+                : (string.IsNullOrWhiteSpace(conf.scopes) ? "openid" : conf.scopes);
             var query = new List<string>
             {
                 "response_type=code",
                 "client_id=" + Uri.EscapeDataString(conf.clientId),
                 "redirect_uri=" + Uri.EscapeDataString(redirectUri),
-                "scope=" + Uri.EscapeDataString(string.IsNullOrWhiteSpace(conf.scopes) ? "openid" : conf.scopes),
+                "scope=" + Uri.EscapeDataString(scope),
                 "state=" + Uri.EscapeDataString(state),
                 "nonce=" + Uri.EscapeDataString(nonce),
                 "code_challenge=" + Uri.EscapeDataString(codeChallenge),
