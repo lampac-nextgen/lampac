@@ -12,6 +12,8 @@ public class EventListener
 
     public static Func<EventAccsdb, bool> Accsdb;
 
+    public static Func<EventAdminAuthorize, bool> AdminAuthorize;
+
     public static Action UpdateInitFile;
 
     public static Action UpdateCurrentConf;
