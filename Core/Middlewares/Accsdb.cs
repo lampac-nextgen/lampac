@@ -57,7 +57,26 @@ public class Accsdb
 
             AuthorizationAttribute authAttribute = endpoint?.Metadata?.GetMetadata<AuthorizationAttribute>();
 
-            if (httpContext.Request.Cookies.TryGetValue("accspasswd", out string passwd))
+            bool disablePassword = false;
+            string customRedirect = null;
+
+            if (EventListener.AdminAuthorize != null)
+            {
+                var ev = new EventAdminAuthorize(httpContext, requestInfo, authAttribute);
+                foreach (Func<EventAdminAuthorize, bool> handler in EventListener.AdminAuthorize.GetInvocationList())
+                {
+                    if (handler(ev))
+                        return _next(httpContext);
+
+                    if (ev.disablePassword)
+                        disablePassword = true;
+
+                    if (!string.IsNullOrEmpty(ev.redirectUri))
+                        customRedirect = ev.redirectUri;
+                }
+            }
+
+            if (!disablePassword && httpContext.Request.Cookies.TryGetValue("accspasswd", out string passwd))
             {
                 var passwds = memoryCache.GetOrCreate($"Accsdb:auth:IP:{requestInfo.IP}", entry =>
                 {
@@ -77,9 +96,20 @@ public class Accsdb
                 passwds.TryAdd(passwd, 0);
             }
 
-            if (authAttribute?.redirectUri != null)
+            string redirectTarget = customRedirect ?? authAttribute?.redirectUri;
+            if (!string.IsNullOrEmpty(redirectTarget))
             {
-                httpContext.Response.Redirect(authAttribute.redirectUri);
+                if (customRedirect == null && !redirectTarget.Contains("returnUrl=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string reqPath = path + httpContext.Request.QueryString.Value;
+                    if (!string.IsNullOrEmpty(reqPath) && reqPath.StartsWith('/') && !reqPath.StartsWith("//"))
+                    {
+                        string sep = redirectTarget.Contains('?') ? "&" : "?";
+                        redirectTarget = $"{redirectTarget}{sep}returnUrl={Uri.EscapeDataString(reqPath)}";
+                    }
+                }
+
+                httpContext.Response.Redirect(redirectTarget);
                 return Task.CompletedTask;
             }
 
