@@ -150,7 +150,47 @@ Caveat: при режиме «хэшированный идентификато�
 | `GET /oidc/link/{code}/status` | опрос (ТВ): отдаёт uid один раз, затем код гаснет |
 | `GET /oidc/status?uid=` | `{ok}` — валиден ли uid (ban/expires учитываются) |
 | `GET /oidc/logout` | RP-initiated logout (редирект на end_session_endpoint) |
+| `GET /oidc/admin/login?returnUrl=` | старт OIDC PKCE-входа в админку (все `[Authorization]`-роуты) |
+| `GET /oidc/admin/status` | состояние текущей админской OIDC-сессии (`authenticated`, `sub`, `email`, `name`, `expiresAt`) |
+| `GET/POST /oidc/admin/logout` | завершение админской OIDC-сессии (отзыв `jti`, удаление cookie; `?idp=1` — logout в IdP) |
 | `GET /oidc/deny.js` | исходный ассет экрана входа (для диагностики) |
+
+## Вход в админку через OIDC (`OidcAuth.admin`)
+
+Модуль подключается к хуку ядра `EventListener.AdminAuthorize` и позволяет авторизовываться во всех защищённых `[Authorization]`-маршрутах Lampac (`/adminpanel`, `/weblog`, `/database-editor`, `/telemetry`, `/stats` и др.) по OIDC вместо root-пароля `accspasswd`.
+
+```json
+{
+  "OidcAuth": {
+    "enable": true,
+    "overrideDeny": true,
+    "name": "Authelia",
+    "authority": "https://auth.example.com",
+    "publicUrl": "https://lampa.example.com",
+    "clientId": "lampac",
+    "clientSecret": "...",
+    "scopes": "openid profile email groups",
+    "admin": {
+      "enable": true,
+      "disablePasswordLogin": false,
+      "cookieName": "oidc_admin",
+      "sessionHours": 24,
+      "groupsClaim": "groups",
+      "allowedGroups": ["admins"],
+      "allowedEmails": ["admin@example.com"],
+      "allowedSubjects": [],
+      "allowedDomains": ["example.com"],
+      "requireVerifiedEmail": true
+    }
+  }
+}
+```
+
+- **Fail-closed:** если `admin.enable = true`, но все списки (`allowedGroups`, `allowedEmails`, `allowedSubjects`, `allowedDomains`) пусты, вход в админку запрещён всем.
+- **Проверка прав:** оцениваются claims из `/userinfo` и payload `id_token`. `groupsClaim` поддерживает список через запятую (`"groups,roles"`) и вложенные пути (`"realm_access.roles"`). `allowedDomains` проверяет точное совпадение домена email после `@` (ведущий `@` необязателен); при `requireVerifiedEmail: true` (по умолчанию) для правил по email/домену требуется `email_verified: true`.
+- **Сессия:** выдаётся `HttpOnly` cookie (`oidc_admin`), подписанная `HMAC-SHA256` с ключом `data/oidc/admin-session.key` (`0600`), с отзывом `jti` при `/oidc/admin/logout`.
+- **Отключение пароля:** при `disablePasswordLogin: true` проверка cookie `accspasswd` отключается, форма пароля скрывается, а неавторизованные браузерные запросы к админке редиректятся сразу на `/oidc/admin/login?returnUrl=...`.
+- **Только админка без клиентского `deny.js`:** установите `"enable": true`, `"overrideDeny": false`, `"admin": { "enable": true, ... }`.
 
 ## Безопасность
 
@@ -166,4 +206,3 @@ Caveat: при режиме «хэшированный идентификато�
 ## Ограничения / фаза 2
 
 - Проверка подписи ID token по JWKS — не реализована.
-- AdminPanel/`[Authorization]`-роуты продолжают охраняться rootPasswd (`accspasswd`), OIDC их не касается.

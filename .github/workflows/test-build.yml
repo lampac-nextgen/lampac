@@ -30,5 +30,6 @@ jobs:
       - name: Restore
         run: dotnet restore --verbosity minimal NextGen.slnx
 
+      # Compile only: PlaywrightPlatform=all copies every Node driver into each project output.
       - name: Build
-        run: dotnet build NextGen.slnx --configuration Release --verbosity minimal
+        run: dotnet build NextGen.slnx --configuration Release --verbosity minimal -p:PlaywrightPlatform=none
