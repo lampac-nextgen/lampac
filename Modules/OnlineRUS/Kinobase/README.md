@@ -18,7 +18,7 @@
 
 Секция в `init.conf`: **`Kinobase`** (`ModuleConf`).
 
-По умолчанию: **`displayindex = 505`**, **`httpversion = 2`**, **`stream_access`**, **`geostreamproxy = ["ALL"]`**.
+По умолчанию: **`displayindex = 505`**, **`httpversion = 2`**, **`stream_access`**, **`geostreamproxy = ["ALL"]`**, **`headers_stream`** (Linux `user-agent`: CDN отклоняет Windows).
 
 ## Подпись качества
 
