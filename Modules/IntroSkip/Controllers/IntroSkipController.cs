@@ -174,6 +174,7 @@ public class IntroSkipController : BaseController
         if (patch.transitionDurationSeconds.HasValue) c.transitionDurationSeconds = Math.Clamp(patch.transitionDurationSeconds.Value, 1.0, 4.0);
         if (patch.cutHls.HasValue) c.cutHls = patch.cutHls.Value;
         if (patch.cutMp4.HasValue) c.cutMp4 = patch.cutMp4.Value;
+        if (patch.cutOnlyAudioVerified.HasValue) c.cutOnlyAudioVerified = patch.cutOnlyAudioVerified.Value;
         if (patch.injectSkipMarkers.HasValue) c.injectSkipMarkers = patch.injectSkipMarkers.Value;
         if (patch.skipOpening.HasValue) c.skipOpening = patch.skipOpening.Value;
         if (patch.skipEnding.HasValue) c.skipEnding = patch.skipEnding.Value;
@@ -318,6 +319,7 @@ public class IntroSkipController : BaseController
         public double? transitionDurationSeconds { get; set; }
         public bool? cutHls { get; set; }
         public bool? cutMp4 { get; set; }
+        public bool? cutOnlyAudioVerified { get; set; }
         public bool? injectSkipMarkers { get; set; }
         public bool? skipOpening { get; set; }
         public bool? skipEnding { get; set; }

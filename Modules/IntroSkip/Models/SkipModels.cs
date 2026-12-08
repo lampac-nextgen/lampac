@@ -10,6 +10,8 @@ public class SkipInterval
     public double end { get; set; }
     public string source { get; set; } = "audio";
     public double confidence { get; set; }
+    public string? mediaId { get; set; }
+    public double mediaDuration { get; set; }
 
     public double Duration => Math.Max(0, end - start);
 }
@@ -27,6 +29,7 @@ public class EpisodeSkipRecord
     public string? imdbId { get; set; }
     public int? malId { get; set; }
     public double durationSeconds { get; set; }
+    public string? audioVerifiedMediaId { get; set; }
     public List<SkipInterval> intervals { get; set; } = new();
     public string status { get; set; } = "pending";
     public string? error { get; set; }

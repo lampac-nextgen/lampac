@@ -28,9 +28,9 @@
           <label class="row">
             <span>Режим</span>
             <select id="c_mode">
+              <option value="markers">markers (только кнопка в Lampa — по умолчанию)</option>
               <option value="both">both (маркеры + вырезка)</option>
               <option value="cut">cut (только вырезка потока)</option>
-              <option value="markers">markers (только кнопка в Lampa)</option>
               <option value="off">off (выключен)</option>
             </select>
           </label>
@@ -45,6 +45,7 @@
           <label class="row"><span>Длительность вставки (сек)</span><input type="number" step="0.5" min="1" max="4" id="c_transitionDurationSeconds" /></label>
           <label class="row"><span>Резать HLS (.m3u8 + DISCONTINUITY)</span><input type="checkbox" id="c_cutHls" /></label>
           <label class="row"><span>Резать MP4 (ffmpeg -c copy на диск)</span><input type="checkbox" id="c_cutMp4" /></label>
+          <label class="row"><span>Резать только подтверждённые аудио-отпечатком на этом файле</span><input type="checkbox" id="c_cutOnlyAudioVerified" /></label>
           <label class="row"><span>Маркеры segments.skip для Lampa</span><input type="checkbox" id="c_injectSkipMarkers" /></label>
           <label class="row"><span>Запас на границах (сек)</span><input type="number" step="0.5" min="0" max="10" id="c_boundaryPaddingSeconds" /></label>
         </div>

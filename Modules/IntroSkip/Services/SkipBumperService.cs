@@ -80,17 +80,22 @@ public static class SkipBumperService
         if (!conf.ShouldCutStream || !conf.cutHls)
             return;
 
+        string? mediaId = SkipStore.ResolveMediaId(src.streamUrl);
+        var cuttable = SkipStore.SelectCuttableIntervals(rec, mediaId, rec.durationSeconds, conf);
+        if (cuttable.Count == 0)
+            return;
+
         string style = NormalizeStyle(conf.transitionStyle);
         if (style == "hard")
             return;
 
-        foreach (var iv in rec.intervals)
+        foreach (var iv in cuttable)
             _ = GetOrBuildCardBumperAsync(iv.type, conf, CancellationToken.None);
 
         if (style != "blur")
             return;
 
-        string prewarmKey = $"{src.key}|{rec.intervals.Count}";
+        string prewarmKey = $"{src.key}|{mediaId ?? ""}|{cuttable.Count}";
         if (!PrewarmedEpisodes.TryAdd(prewarmKey, 0))
             return;
 
@@ -119,7 +124,12 @@ public static class SkipBumperService
                     return;
                 }
 
-                var samples = HlsSplicerService.CollectBumperSamples(fetched.Value.text, fetched.Value.finalUri, rec.intervals, conf);
+                double playlistDur = HlsSplicerService.ComputePlaylistDuration(fetched.Value.text);
+                var verifiedIntervals = SkipStore.SelectCuttableIntervals(rec, SkipStore.ResolveMediaId(url), playlistDur, conf);
+                if (verifiedIntervals.Count == 0)
+                    return;
+
+                var samples = HlsSplicerService.CollectBumperSamples(fetched.Value.text, fetched.Value.finalUri, verifiedIntervals, conf);
                 foreach (var sample in samples)
                 {
                     if (sample.SegmentUris.Count > 0)

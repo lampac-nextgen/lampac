@@ -153,7 +153,10 @@ public static class PlaybackHookService
 
             IngestProviderSegments(src, ep.segments);
 
-            bool willCut = conf.ShouldCutStream && (ep.method == "call" || IsProxiedUrl(ep.url));
+            var rec = SkipStore.GetRecord(epKey);
+            string? epMediaId = ep.method == "play" ? SkipStore.ResolveMediaId(ep.url) : null;
+            bool willCut = conf.ShouldCutStream && IsProxiedUrl(ep.url) &&
+                           SkipStore.HasCuttableIntervals(rec, epMediaId, rec?.durationSeconds ?? 0, conf);
             if (willCut)
             {
                 if (ep.segments != null && ep.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
@@ -164,10 +167,9 @@ public static class PlaybackHookService
             }
             else if (conf.ShouldInjectMarkers)
             {
-                var rec = SkipStore.GetRecord(epKey);
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
                 {
-                    var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, conf);
+                    var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, epMediaId, conf);
                     if (mergedSegments != null)
                         etpl.data[i] = CloneEpisodeWithSegments(ep, mergedSegments);
                 }
@@ -249,7 +251,9 @@ public static class PlaybackHookService
                 SkipBumperService.EnqueuePrewarm(src, curRec, conf);
             IntroAnalyzerService.EnqueueUpcoming(src, conf);
 
-            bool willCut = conf.ShouldCutStream && IsProxiedUrl(e.video.url);
+            string? videoMediaId = SkipStore.ResolveMediaId(e.video.url);
+            bool willCut = conf.ShouldCutStream && IsProxiedUrl(e.video.url) &&
+                           SkipStore.HasCuttableIntervals(curRec, videoMediaId, curRec?.durationSeconds ?? 0, conf);
             if (willCut)
             {
                 if (e.video.segments != null && e.video.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
@@ -261,10 +265,10 @@ public static class PlaybackHookService
             }
             else if (conf.ShouldInjectMarkers)
             {
-                var rec = SkipStore.GetRecord(src.key);
+                var rec = curRec;
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
                 {
-                    var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, conf);
+                    var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, videoMediaId, conf);
                     if (mergedSegments != null)
                     {
                         var updated = CloneVideoWithSegments(e.video, mergedSegments);
@@ -320,13 +324,47 @@ public static class PlaybackHookService
         if (!isHls && (!isMp4 || !conf.cutMp4))
             return true;
 
+        string? currentMediaId = SkipStore.ResolveMediaId(fullPublicUrl)
+                                 ?? SkipStore.ResolveMediaId(reqPath)
+                                 ?? SkipStore.ResolveMediaId(e.decryptLink.uri);
+
         EpisodeSkipRecord? rec = SkipStore.GetRecord(epKey);
-        if (rec == null || rec.status == "pending")
+        bool needAudioVerification = conf.cutOnlyAudioVerified && conf.useAudioFingerprint &&
+                                     rec != null && !rec.disabled && rec.status != "manual" &&
+                                     !string.IsNullOrEmpty(currentMediaId) &&
+                                     !SkipStore.HasAudioVerifiedForMedia(rec, currentMediaId);
+
+        if (rec == null || rec.status == "pending" || needAudioVerification)
         {
+            var analyzeSrc = src;
+            if (!string.IsNullOrEmpty(currentMediaId) &&
+                !string.Equals(SkipStore.ResolveMediaId(src.streamUrl), currentMediaId, StringComparison.OrdinalIgnoreCase))
+            {
+                analyzeSrc = new EpisodeSourceRef
+                {
+                    key = src.key,
+                    showKey = src.showKey,
+                    title = src.title,
+                    plugin = src.plugin,
+                    voice = src.voice,
+                    season = src.season,
+                    episode = src.episode,
+                    tmdbId = src.tmdbId,
+                    imdbId = src.imdbId,
+                    isAnime = src.isAnime,
+                    method = "play",
+                    streamUrl = fullPublicUrl,
+                    callUrl = src.callUrl,
+                    cookieHeader = src.cookieHeader,
+                    clientUid = src.clientUid,
+                    hostBase = src.hostBase
+                };
+            }
+
             if (conf.waitOnFirstPlay)
-                rec = await IntroAnalyzerService.WaitForRecordAsync(src, conf.waitTimeoutSeconds, e.httpContext.RequestAborted).ConfigureAwait(false);
+                rec = await IntroAnalyzerService.WaitForRecordAsync(analyzeSrc, conf.waitTimeoutSeconds, e.httpContext.RequestAborted).ConfigureAwait(false);
             else
-                IntroAnalyzerService.EnqueueBackground(src);
+                IntroAnalyzerService.EnqueueBackground(analyzeSrc);
         }
 
         IntroAnalyzerService.EnqueueUpcoming(src, conf);
@@ -335,10 +373,10 @@ public static class PlaybackHookService
             return true;
 
         if (isHls)
-            return await TryServeSplicedHlsAsync(e, src, rec, conf).ConfigureAwait(false);
+            return await TryServeSplicedHlsAsync(e, src, rec, currentMediaId, conf).ConfigureAwait(false);
 
         if (isMp4)
-            return await TryServeCutMp4Async(e, rec, conf).ConfigureAwait(false);
+            return await TryServeCutMp4Async(e, rec, currentMediaId, conf).ConfigureAwait(false);
 
         return true;
     }
@@ -347,6 +385,7 @@ public static class PlaybackHookService
         EventProxyApiOverride e,
         EpisodeSourceRef src,
         EpisodeSkipRecord rec,
+        string? currentMediaId,
         IntroSkipConf conf)
     {
         var ct = e.httpContext.RequestAborted;
@@ -433,15 +472,30 @@ public static class PlaybackHookService
                 _ => null
             };
 
+            bool isMaster = playlistText.Contains("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase);
+            IReadOnlyList<SkipInterval> cutIntervals;
+            if (isMaster)
+            {
+                cutIntervals = rec.intervals;
+            }
+            else
+            {
+                double playlistDur = HlsSplicerService.ComputePlaylistDuration(playlistText);
+                cutIntervals = SkipStore.SelectCuttableIntervals(rec, currentMediaId, playlistDur, conf);
+                if (cutIntervals.Count == 0)
+                    return true;
+            }
+
             var splice = HlsSplicerService.SpliceAndRewrite(
                 playlistText,
                 currentUri,
-                rec.intervals,
+                cutIntervals,
                 conf,
                 e.decryptLink,
                 proxyPrefix,
                 src.key,
-                bumperFactory);
+                bumperFactory,
+                currentMediaId);
 
             if (!splice.IsMasterPlaylist && splice.DroppedSegments == 0)
                 return true;
@@ -470,13 +524,29 @@ public static class PlaybackHookService
         }
     }
 
-    static async Task<bool> TryServeCutMp4Async(EventProxyApiOverride e, EpisodeSkipRecord rec, IntroSkipConf conf)
+    static async Task<bool> TryServeCutMp4Async(EventProxyApiOverride e, EpisodeSkipRecord rec, string? currentMediaId, IntroSkipConf conf)
     {
         string localProxyUrl = $"http://{CoreInit.conf.listen.localhost}:{CoreInit.conf.listen.port}{e.httpContext.Request.Path.Value}";
+        var candidateIntervals = SkipStore.SelectCuttableIntervals(rec, currentMediaId, 0, conf);
+        if (candidateIntervals.Count == 0)
+            return true;
+
+        double actualDuration = rec.durationSeconds;
+        if (conf.cutOnlyAudioVerified && candidateIntervals.Any(iv => iv.mediaDuration > 0))
+        {
+            double probed = await AudioFingerprintService.ProbeDurationAsync(localProxyUrl, conf, e.httpContext.RequestAborted).ConfigureAwait(false);
+            if (probed > 0)
+                actualDuration = probed;
+        }
+
+        var cutIntervals = SkipStore.SelectCuttableIntervals(rec, currentMediaId, actualDuration, conf);
+        if (cutIntervals.Count == 0)
+            return true;
+
         string? cutPath = await Mp4CutterService.GetOrBuildCutMp4Async(
             localProxyUrl,
-            rec.intervals,
-            rec.durationSeconds,
+            cutIntervals,
+            actualDuration,
             conf,
             e.httpContext.RequestAborted,
             extraHeaders: "X-IntroSkip-Bypass: 1\r\n").ConfigureAwait(false);
@@ -487,7 +557,7 @@ public static class PlaybackHookService
         await Mp4CutterService.ServeFileWithRangeAsync(
             e.httpContext,
             cutPath,
-            $"CUT-MP4 intervals={rec.intervals.Count}",
+            $"CUT-MP4 intervals={cutIntervals.Count}",
             e.httpContext.RequestAborted).ConfigureAwait(false);
         return false;
     }
@@ -602,14 +672,25 @@ public static class PlaybackHookService
     static Dictionary<string, IReadOnlyList<SegmentDto>>? MergeSkipSegments(
         Dictionary<string, IReadOnlyList<SegmentDto>>? existing,
         List<SkipInterval> intervals,
+        string? currentMediaId,
         IntroSkipConf conf)
     {
         var skips = new List<SegmentDto>();
         if (existing != null && existing.TryGetValue("skip", out var exSkips) && exSkips != null)
             skips.AddRange(exSkips);
 
+        bool hasMatchedAudio = !string.IsNullOrWhiteSpace(currentMediaId) &&
+            intervals.Any(iv =>
+                string.Equals(iv.source, "audio", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(iv.mediaId, currentMediaId, StringComparison.OrdinalIgnoreCase));
+
         foreach (var iv in intervals)
         {
+            if (hasMatchedAudio &&
+                string.Equals(iv.source, "audio", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(iv.mediaId, currentMediaId, StringComparison.OrdinalIgnoreCase))
+                continue;
+
             string t = (iv.type ?? "").ToLowerInvariant();
             bool enabled = t switch
             {
