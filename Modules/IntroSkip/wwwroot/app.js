@@ -1,5 +1,5 @@
 const boolFields = [
-  'enable', 'showUiToggle', 'cutHls', 'cutMp4', 'injectSkipMarkers',
+  'enable', 'showUiToggle', 'cutHls', 'cutMp4', 'cutOnlyAudioVerified', 'injectSkipMarkers',
   'skipOpening', 'skipEnding', 'skipRecap', 'leavePostCredits',
   'waitOnFirstPlay', 'useAniSkip', 'useAudioFingerprint',
   'preferAudioOverAniSkip', 'preAnalyzeOnSeasonOpen'

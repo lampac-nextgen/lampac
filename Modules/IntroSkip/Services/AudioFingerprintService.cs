@@ -69,6 +69,12 @@ public static class AudioFingerprintService
         };
         psi.ArgumentList.Add("-v");
         psi.ArgumentList.Add("error");
+        if (inputUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            inputUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            psi.ArgumentList.Add("-headers");
+            psi.ArgumentList.Add("X-IntroSkip-Bypass: 1\r\n");
+        }
         psi.ArgumentList.Add("-show_entries");
         psi.ArgumentList.Add("format=duration");
         psi.ArgumentList.Add("-of");
@@ -117,6 +123,12 @@ public static class AudioFingerprintService
         psi.ArgumentList.Add("-nostdin");
         psi.ArgumentList.Add("-protocol_whitelist");
         psi.ArgumentList.Add("file,http,https,tcp,tls,crypto");
+        if (inputPathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            inputPathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            psi.ArgumentList.Add("-headers");
+            psi.ArgumentList.Add("X-IntroSkip-Bypass: 1\r\n");
+        }
 
         if (fromEnd && durationSeconds > 0)
         {

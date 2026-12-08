@@ -44,6 +44,24 @@ public static class IntroAnalyzerService
     public static IReadOnlyList<JobInfo> GetActiveJobs()
         => ActiveJobs.Values.OrderByDescending(j => j.startedAtUtc).ToList();
 
+    static bool NeedsAnalysis(EpisodeSkipRecord? existing, EpisodeSourceRef src, IntroSkipConf conf)
+    {
+        if (existing == null || existing.status is not ("ready" or "manual"))
+            return true;
+
+        if (existing.status == "manual")
+            return false;
+
+        if (conf.ShouldCutStream && conf.cutOnlyAudioVerified && conf.useAudioFingerprint)
+        {
+            string? mediaId = SkipStore.ResolveMediaId(src.streamUrl);
+            if (!string.IsNullOrEmpty(mediaId) && !SkipStore.HasAudioVerifiedForMedia(existing, mediaId))
+                return true;
+        }
+
+        return false;
+    }
+
     public static void EnqueueBackground(EpisodeSourceRef src, bool force = false)
     {
         if (src == null || string.IsNullOrWhiteSpace(src.key))
@@ -52,7 +70,7 @@ public static class IntroAnalyzerService
         if (!force)
         {
             var existing = SkipStore.GetRecord(src.key);
-            if (existing != null && existing.status is "ready" or "manual")
+            if (!NeedsAnalysis(existing, src, ModInit.conf))
             {
                 SkipBumperService.EnqueuePrewarm(src, existing, ModInit.conf);
                 return;
@@ -78,7 +96,7 @@ public static class IntroAnalyzerService
         if (!force)
         {
             var existing = SkipStore.GetRecord(src.key);
-            if (existing != null && existing.status is "ready" or "manual")
+            if (!NeedsAnalysis(existing, src, ModInit.conf))
                 return Task.FromResult<EpisodeSkipRecord?>(existing);
         }
 
@@ -88,7 +106,7 @@ public static class IntroAnalyzerService
     public static async Task<EpisodeSkipRecord?> WaitForRecordAsync(EpisodeSourceRef src, int timeoutSeconds, CancellationToken ct)
     {
         var existing = SkipStore.GetRecord(src.key);
-        if (existing != null && existing.status is "ready" or "manual")
+        if (!NeedsAnalysis(existing, src, ModInit.conf))
             return existing;
 
         var task = EnsureAnalyzedAsync(src, false, ct);
@@ -146,9 +164,10 @@ public static class IntroAnalyzerService
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-            var intervals = new List<SkipInterval>();
+            var intervals = force ? new List<SkipInterval>() : new List<SkipInterval>(rec.intervals);
 
-            if (conf.useAniSkip && (src.isAnime || !string.IsNullOrWhiteSpace(src.tmdbId) || !string.IsNullOrWhiteSpace(src.imdbId)))
+            bool hasAniSkip = intervals.Any(i => string.Equals(i.source, "aniskip", StringComparison.OrdinalIgnoreCase));
+            if (conf.useAniSkip && !hasAniSkip && (src.isAnime || !string.IsNullOrWhiteSpace(src.tmdbId) || !string.IsNullOrWhiteSpace(src.imdbId)))
             {
                 job.state = "aniskip";
                 int? malId = rec.malId ?? await AniSkipService.ResolveMalIdAsync(src.showKey, src.tmdbId, src.imdbId, cts.Token).ConfigureAwait(false);
@@ -161,9 +180,14 @@ public static class IntroAnalyzerService
                 }
             }
 
+            string? curMediaId = SkipStore.ResolveMediaId(src.streamUrl);
+            bool needVerifiedCutAudio = conf.ShouldCutStream && conf.cutOnlyAudioVerified &&
+                (string.IsNullOrEmpty(curMediaId) || !SkipStore.HasAudioVerifiedForMedia(rec, curMediaId));
+
             bool needAudio = conf.useAudioFingerprint &&
                              (intervals.Count == 0 ||
                               conf.preferAudioOverAniSkip ||
+                              needVerifiedCutAudio ||
                               (conf.skipOpening && !intervals.Any(i => i.type == "op")) ||
                               (conf.skipEnding && !intervals.Any(i => i.type == "ed")));
 
@@ -179,10 +203,14 @@ public static class IntroAnalyzerService
                     if (audioResult.durationA > 0)
                         rec.durationSeconds = audioResult.durationA;
 
-                    MergeIntervals(intervals, audioResult.intervalsA, conf.preferAudioOverAniSkip);
+                    if (audioResult.ranAudioA && !string.IsNullOrEmpty(audioResult.mediaIdA))
+                        rec.audioVerifiedMediaId = audioResult.mediaIdA;
 
-                    if (audioResult.intervalsB.Count > 0)
-                        SaveNeighborAudioResult(neighbor, audioResult.intervalsB, audioResult.durationB, conf);
+                    bool preferAudio = conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified);
+                    MergeIntervals(intervals, audioResult.intervalsA, preferAudio);
+
+                    if (audioResult.intervalsB.Count > 0 || (audioResult.ranAudioB && !string.IsNullOrEmpty(audioResult.mediaIdB)))
+                        SaveNeighborAudioResult(neighbor, audioResult.intervalsB, audioResult.durationB, audioResult.mediaIdB, audioResult.ranAudioB, conf);
                 }
             }
 
@@ -213,15 +241,41 @@ public static class IntroAnalyzerService
     {
         foreach (var a in audioIntervals)
         {
-            int idx = target.FindIndex(x => x.type.Equals(a.type, StringComparison.OrdinalIgnoreCase));
-            if (idx < 0)
-                target.Add(a);
-            else if (preferAudio)
-                target[idx] = a;
+            int sameMediaIdx = target.FindIndex(x =>
+                x.type.Equals(a.type, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.source, "audio", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(x.mediaId, a.mediaId, StringComparison.OrdinalIgnoreCase));
+
+            if (sameMediaIdx >= 0)
+            {
+                target[sameMediaIdx] = a;
+                continue;
+            }
+
+            int nonAudioIdx = target.FindIndex(x =>
+                x.type.Equals(a.type, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(x.source, "audio", StringComparison.OrdinalIgnoreCase));
+
+            if (nonAudioIdx >= 0)
+            {
+                if (preferAudio)
+                    target[nonAudioIdx] = a;
+                else
+                    target.Add(a);
+                continue;
+            }
+
+            target.Add(a);
         }
     }
 
-    static void SaveNeighborAudioResult(EpisodeSourceRef neighbor, List<SkipInterval> audioB, double durationB, IntroSkipConf conf)
+    static void SaveNeighborAudioResult(
+        EpisodeSourceRef neighbor,
+        List<SkipInterval> audioB,
+        double durationB,
+        string? mediaIdB,
+        bool ranAudioB,
+        IntroSkipConf conf)
     {
         var nRec = SkipStore.GetRecord(neighbor.key);
         if (nRec != null && nRec.status == "manual")
@@ -243,7 +297,11 @@ public static class IntroAnalyzerService
         if (durationB > 0)
             nRec.durationSeconds = durationB;
 
-        MergeIntervals(nRec.intervals, audioB, conf.preferAudioOverAniSkip);
+        if (ranAudioB && !string.IsNullOrEmpty(mediaIdB))
+            nRec.audioVerifiedMediaId = mediaIdB;
+
+        bool preferAudio = conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified);
+        MergeIntervals(nRec.intervals, audioB, preferAudio);
         nRec.intervals = nRec.intervals.OrderBy(i => i.start).ToList();
         nRec.status = nRec.intervals.Count > 0 ? "ready" : nRec.status;
         SkipStore.UpsertRecord(nRec);
@@ -251,7 +309,7 @@ public static class IntroAnalyzerService
             SkipBumperService.EnqueuePrewarm(neighbor, nRec, conf);
     }
 
-    static async Task<(List<SkipInterval> intervalsA, List<SkipInterval> intervalsB, double durationA, double durationB)> AnalyzePairByAudioAsync(
+    static async Task<(List<SkipInterval> intervalsA, List<SkipInterval> intervalsB, double durationA, double durationB, string? mediaIdA, string? mediaIdB, bool ranAudioA, bool ranAudioB)> AnalyzePairByAudioAsync(
         EpisodeSourceRef epA,
         EpisodeSourceRef epB,
         IntroSkipConf conf,
@@ -263,13 +321,18 @@ public static class IntroAnalyzerService
         string? urlA = await ResolvePlayableUrlAsync(epA, ct).ConfigureAwait(false);
         string? urlB = await ResolvePlayableUrlAsync(epB, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(urlA) || string.IsNullOrEmpty(urlB))
-            return (resA, resB, 0, 0);
+            return (resA, resB, 0, 0, null, null, false, false);
+
+        string? mediaIdA = SkipStore.ResolveMediaId(urlA);
+        string? mediaIdB = SkipStore.ResolveMediaId(urlB);
 
         var prepA = await PrepareMediaInputAsync(urlA, ct).ConfigureAwait(false);
         var prepB = await PrepareMediaInputAsync(urlB, ct).ConfigureAwait(false);
 
         double durA = prepA.totalDuration;
         double durB = prepB.totalDuration;
+        bool ranAudioA = false;
+        bool ranAudioB = false;
 
         if (conf.skipOpening && conf.openingScanSeconds >= conf.minMatchSeconds)
         {
@@ -281,6 +344,8 @@ public static class IntroAnalyzerService
             var (fpB, offB, dB) = await fpBTask.ConfigureAwait(false);
             if (dA > 0) durA = dA;
             if (dB > 0) durB = dB;
+            if (fpA != null) ranAudioA = true;
+            if (fpB != null) ranAudioB = true;
 
             if (fpA != null && fpB != null)
             {
@@ -294,7 +359,9 @@ public static class IntroAnalyzerService
                         start = Math.Round(offA + match.StartA, 2),
                         end = Math.Round(offA + match.EndA, 2),
                         source = "audio",
-                        confidence = match.Confidence
+                        confidence = match.Confidence,
+                        mediaId = mediaIdA,
+                        mediaDuration = Math.Round(durA, 2)
                     });
                     resB.Add(new SkipInterval
                     {
@@ -302,7 +369,9 @@ public static class IntroAnalyzerService
                         start = Math.Round(offB + match.StartB, 2),
                         end = Math.Round(offB + match.EndB, 2),
                         source = "audio",
-                        confidence = match.Confidence
+                        confidence = match.Confidence,
+                        mediaId = mediaIdB,
+                        mediaDuration = Math.Round(durB, 2)
                     });
                 }
             }
@@ -318,6 +387,8 @@ public static class IntroAnalyzerService
             var (fpB, offB, dB) = await fpBTask.ConfigureAwait(false);
             if (dA > 0) durA = dA;
             if (dB > 0) durB = dB;
+            if (fpA != null) ranAudioA = true;
+            if (fpB != null) ranAudioB = true;
 
             if (fpA != null && fpB != null)
             {
@@ -338,7 +409,9 @@ public static class IntroAnalyzerService
                             start = Math.Round(startA, 2),
                             end = Math.Round(endA, 2),
                             source = "audio",
-                            confidence = match.Confidence
+                            confidence = match.Confidence,
+                            mediaId = mediaIdA,
+                            mediaDuration = Math.Round(durA, 2)
                         });
                     }
                     if (startB > 0 && endB > startB)
@@ -349,14 +422,29 @@ public static class IntroAnalyzerService
                             start = Math.Round(startB, 2),
                             end = Math.Round(endB, 2),
                             source = "audio",
-                            confidence = match.Confidence
+                            confidence = match.Confidence,
+                            mediaId = mediaIdB,
+                            mediaDuration = Math.Round(durB, 2)
                         });
                     }
                 }
             }
         }
 
-        return (resA, resB, durA, durB);
+        if (durA > 0)
+        {
+            double roundedA = Math.Round(durA, 2);
+            foreach (var iv in resA)
+                iv.mediaDuration = roundedA;
+        }
+        if (durB > 0)
+        {
+            double roundedB = Math.Round(durB, 2);
+            foreach (var iv in resB)
+                iv.mediaDuration = roundedB;
+        }
+
+        return (resA, resB, durA, durB, mediaIdA, mediaIdB, ranAudioA, ranAudioB);
     }
 
     record PreparedMedia(string Url, bool IsHls, string? RawPlaylist, Uri? PlaylistBaseUri, ProxyLinkModel? DecryptLink, double totalDuration);

@@ -36,13 +36,14 @@ public static class HlsSplicerService
         ProxyLinkModel? decryptLink,
         string? proxyPrefix,
         string? episodeKeyForVariants = null,
-        Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperUrlFactory = null)
+        Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperUrlFactory = null,
+        string? mediaIdForVariants = null)
     {
         var lines = rawPlaylist.Replace("\r\n", "\n").Split('\n');
         bool isMaster = lines.Any(l => l.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase));
 
         if (isMaster)
-            return RewriteMasterPlaylist(lines, baseUri, decryptLink, proxyPrefix, episodeKeyForVariants);
+            return RewriteMasterPlaylist(lines, baseUri, decryptLink, proxyPrefix, episodeKeyForVariants, mediaIdForVariants);
 
         var headerLines = new List<string>();
         var segments = new List<HlsSegmentEntry>();
@@ -337,12 +338,36 @@ public static class HlsSplicerService
         return null;
     }
 
+    public static double ComputePlaylistDuration(string rawPlaylist)
+    {
+        if (string.IsNullOrWhiteSpace(rawPlaylist))
+            return 0;
+
+        var lines = rawPlaylist.Replace("\r\n", "\n").Split('\n');
+        if (lines.Any(l => l.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase)))
+            return 0;
+
+        double total = 0;
+        foreach (var rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+            {
+                double d = ParseExtInfDuration(line);
+                if (d > 0)
+                    total += d;
+            }
+        }
+        return Math.Round(total, 2);
+    }
+
     static HlsSpliceResult RewriteMasterPlaylist(
         string[] lines,
         Uri baseUri,
         ProxyLinkModel? decryptLink,
         string? proxyPrefix,
-        string? episodeKeyForVariants)
+        string? episodeKeyForVariants,
+        string? mediaIdForVariants)
     {
         var sb = new StringBuilder();
         var variants = new List<string>();
@@ -363,6 +388,8 @@ public static class HlsSplicerService
             variants.Add(resolved);
             if (!string.IsNullOrEmpty(episodeKeyForVariants))
                 SkipStore.BindUrl(resolved, episodeKeyForVariants);
+            if (!string.IsNullOrEmpty(mediaIdForVariants))
+                SkipStore.BindMediaId(resolved, mediaIdForVariants);
 
             string outUrl = decryptLink != null && !string.IsNullOrEmpty(proxyPrefix)
                 ? ProxyLink.Encrypt(resolved, decryptLink, prefix: [proxyPrefix])
@@ -370,6 +397,8 @@ public static class HlsSplicerService
 
             if (!string.IsNullOrEmpty(episodeKeyForVariants))
                 SkipStore.BindUrl(outUrl, episodeKeyForVariants);
+            if (!string.IsNullOrEmpty(mediaIdForVariants))
+                SkipStore.BindMediaId(outUrl, mediaIdForVariants);
 
             sb.Append(outUrl).Append('\n');
         }

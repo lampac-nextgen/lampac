@@ -8,15 +8,17 @@ public class IntroSkipConf
 
     public bool showUiToggle { get; set; } = true;
 
-    public string mode { get; set; } = "both";
+    public string mode { get; set; } = "markers";
 
     public string transitionStyle { get; set; } = "card";
 
     public double transitionDurationSeconds { get; set; } = 2.0;
 
-    public bool cutHls { get; set; } = true;
+    public bool cutHls { get; set; } = false;
 
     public bool cutMp4 { get; set; } = false;
+
+    public bool cutOnlyAudioVerified { get; set; } = true;
 
     public bool injectSkipMarkers { get; set; } = true;
 

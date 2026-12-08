@@ -1,10 +1,13 @@
 using IntroSkip.Models;
 using Newtonsoft.Json;
+using Shared.Services;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace IntroSkip.Services;
 
@@ -15,6 +18,7 @@ public static class SkipStore
     static readonly ConcurrentDictionary<string, EpisodeSourceRef> EpisodeRefs = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, ConcurrentDictionary<int, EpisodeSourceRef>> SeasonMap = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, string> UrlToEpisodeKey = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, string> UrlToMediaId = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, string> UrlToClientUid = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, string> IpToClientUid = new(StringComparer.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string, int> MalIdCache = new(StringComparer.OrdinalIgnoreCase);
@@ -296,6 +300,155 @@ public static class SkipStore
         string norm = NormalizeUrlKey(url);
         return !string.IsNullOrEmpty(norm) && UrlToEpisodeKey.TryGetValue(norm, out var key) ? key : null;
     }
+
+    public static void BindMediaId(string? url, string? mediaId)
+    {
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(mediaId))
+            return;
+
+        string norm = NormalizeUrlKey(url);
+        if (!string.IsNullOrEmpty(norm))
+            UrlToMediaId[norm] = mediaId.Trim();
+
+        if (UrlToMediaId.Count > 20000)
+        {
+            foreach (var k in UrlToMediaId.Keys.Take(5000))
+                UrlToMediaId.TryRemove(k, out _);
+        }
+    }
+
+    public static string? ResolveMediaId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+
+        string norm = NormalizeUrlKey(url);
+        if (!string.IsNullOrEmpty(norm) && UrlToMediaId.TryGetValue(norm, out var bound))
+            return bound;
+
+        string built = BuildMediaId(norm);
+        return string.IsNullOrEmpty(built) ? null : built;
+    }
+
+    static readonly HashSet<string> VolatileMediaQueryParams = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "token", "auth", "sign", "sig", "signature", "md5", "hmac",
+        "expires", "expire", "exp", "hdnts", "st", "uid", "account_email",
+        "nws_id", "ip", "validfrom", "validto", "key", "apikey", "play", "preload",
+        "x-amz-signature", "x-amz-credential", "x-amz-date", "x-amz-expires",
+        "x-amz-security-token", "x-amz-signedheaders", "x-amz-algorithm"
+    };
+
+    public static string BuildMediaId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return "";
+
+        string s = NormalizeUrlKey(url);
+        if (string.IsNullOrWhiteSpace(s))
+            return "";
+
+        int proxyIdx = s.IndexOf("/proxy/", StringComparison.OrdinalIgnoreCase);
+        if (proxyIdx >= 0)
+        {
+            string token = s[(proxyIdx + 7)..];
+            int qInTok = token.IndexOf('?');
+            if (qInTok >= 0)
+                token = token[..qInTok];
+            var dec = ProxyLink.Decrypt(token.AsSpan(), null);
+            if (!string.IsNullOrWhiteSpace(dec?.uri))
+                return BuildMediaId(dec.uri);
+        }
+
+        string canonical;
+        if ((s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+             s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+            Uri.TryCreate(s, UriKind.Absolute, out var uri))
+        {
+            string path = uri.AbsolutePath.Trim().ToLowerInvariant();
+            string query = uri.Query.TrimStart('?');
+            if (string.IsNullOrEmpty(query))
+            {
+                canonical = path;
+            }
+            else
+            {
+                var kept = new List<string>();
+                foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = pair.IndexOf('=');
+                    string name = (eq >= 0 ? pair[..eq] : pair).Trim().ToLowerInvariant();
+                    if (string.IsNullOrEmpty(name) || VolatileMediaQueryParams.Contains(name))
+                        continue;
+                    string val = eq >= 0 ? Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' ')) : "";
+                    kept.Add($"{name}={val}");
+                }
+                kept.Sort(StringComparer.OrdinalIgnoreCase);
+                canonical = kept.Count > 0 ? $"{path}?{string.Join("&", kept)}" : path;
+            }
+        }
+        else
+        {
+            canonical = s.Trim().ToLowerInvariant();
+        }
+
+        if (string.IsNullOrEmpty(canonical))
+            return "";
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant()[..16];
+    }
+
+    public static bool HasAudioVerifiedForMedia(EpisodeSkipRecord? rec, string? mediaId)
+    {
+        if (rec == null || string.IsNullOrWhiteSpace(mediaId))
+            return false;
+
+        if (string.Equals(rec.audioVerifiedMediaId, mediaId, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return rec.intervals.Any(iv =>
+            string.Equals(iv.source, "audio", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(iv.mediaId, mediaId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static List<SkipInterval> SelectCuttableIntervals(
+        EpisodeSkipRecord? rec,
+        string? mediaId,
+        double actualDurationSeconds,
+        IntroSkipConf conf)
+    {
+        if (rec == null || rec.disabled || rec.intervals.Count == 0)
+            return new List<SkipInterval>();
+
+        if (!conf.cutOnlyAudioVerified)
+            return rec.intervals.ToList();
+
+        if (string.IsNullOrWhiteSpace(mediaId))
+            return new List<SkipInterval>();
+
+        var matched = new List<SkipInterval>();
+        foreach (var iv in rec.intervals)
+        {
+            if (!string.Equals(iv.source, "audio", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (string.IsNullOrWhiteSpace(iv.mediaId) ||
+                !string.Equals(iv.mediaId, mediaId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (actualDurationSeconds > 0 && iv.mediaDuration > 0 &&
+                Math.Abs(iv.mediaDuration - actualDurationSeconds) > 1.5)
+                continue;
+            matched.Add(iv);
+        }
+
+        return matched;
+    }
+
+    public static bool HasCuttableIntervals(
+        EpisodeSkipRecord? rec,
+        string? mediaId,
+        double actualDurationSeconds,
+        IntroSkipConf conf)
+        => SelectCuttableIntervals(rec, mediaId, actualDurationSeconds, conf).Count > 0;
 
     public static EpisodeSourceRef? GetEpisodeSource(string episodeKey)
         => EpisodeRefs.TryGetValue(episodeKey, out var src) ? src : null;
