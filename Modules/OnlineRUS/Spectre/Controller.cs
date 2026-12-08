@@ -370,19 +370,18 @@ public class SpectreController : BaseOnlineController<ModuleConf>
         if (await IsRequestBlocked(rch: false))
             return badInitMsg;
 
-        string streamId = !ModInit.conf.mux ? "muxoff"
-            : requestInfo.IsLocalIp || requestInfo.Country == null
-                ? token_movie
-                : requestInfo.IP;
+        string streamId = !init.mux
+            ? "muxoff"
+            : Guid.NewGuid().ToString("N");
 
-        if (ModInit.conf.debug)
+        if (init.debug)
             Console.WriteLine("streamId: " + streamId);
 
         var result = await goMovie($"{init.linkhost}/?token_movie={token_movie}&token={init.token}", id_file, streamId);
-        if (result.streams.data.Count == 0 || result.wsUri == null)
+        if (result.streams?.data is not { Count: > 0 } || string.IsNullOrEmpty(result.watch?.wsBaseUri))
             return OnError();
 
-        bool res = await Service.AddOrUpdate(streamId, result.wsUri, result.watch);
+        bool res = await Service.AddOrUpdate(streamId, result.watch, HttpContext.RequestAborted);
         if (!res)
             return OnError();
 
@@ -558,12 +557,11 @@ public class SpectreController : BaseOnlineController<ModuleConf>
     #endregion
 
     #region goMovie
-    async Task<(WatchMux watch, StreamQualityTpl streams, string wsUri)> goMovie(string uri, long id_file, string streamId)
+    async Task<(WatchMux watch, StreamQualityTpl streams)> goMovie(string uri, long id_file, string streamId)
     {
         try
         {
-            string wsUri = null;
-            var watch = new WatchMux() { streamId = streamId };
+            var watch = new WatchMux() { streamId = streamId, proxy = proxy };
 
             var streamquality = new StreamQualityTpl();
 
@@ -572,6 +570,104 @@ public class SpectreController : BaseOnlineController<ModuleConf>
                 var page = await browser.NewPageAsync(init.plugin, proxy: proxy_data).ConfigureAwait(false);
                 if (page == null)
                     return default;
+
+                page.Response += async (_, resp) =>
+                {
+                    try
+                    {
+                        if (browser.IsCompleted || resp.Request.Method != "POST" || !resp.Url.Contains("/movies/"))
+                            return;
+
+                        if (resp.Status != 200)
+                        {
+                            browser.SetPageResult(null);
+                            return;
+                        }
+
+                        string json = await resp.TextAsync().ConfigureAwait(false);
+                        var jo = JsonConvert.DeserializeObject<JObject>(json);
+
+                        string pnr = jo?.Value<string>("pnr");
+                        string pnk = jo?.Value<string>("pnk");
+
+                        if (!string.IsNullOrEmpty(pnr) && !string.IsNullOrEmpty(pnk))
+                        {
+                            string defaultOrigin = init.linkhost.TrimEnd('/');
+                            watch.requestOrigin = resp.Request.Headers.TryGetValue("origin", out string reqOrigin) && !string.IsNullOrEmpty(reqOrigin)
+                                ? reqOrigin
+                                : defaultOrigin;
+                            watch.requestReferer = resp.Request.Headers.TryGetValue("referer", out string reqReferer) && !string.IsNullOrEmpty(reqReferer)
+                                ? reqReferer
+                                : defaultOrigin + "/";
+
+                            watch.wsBaseUri = $"{pnr}?sid={Uri.EscapeDataString(pnk)}&v=2.1";
+                            watch.pnw_sec = jo.Value<int?>("pnw") ?? 0;
+                            watch.pnc = jo["pnc"] is JArray pncArr
+                                ? pncArr.Values<string>().Where(x => !string.IsNullOrEmpty(x)).ToArray()
+                                : null;
+
+                            var selectedItem =
+                                jo["hlsSource"]?
+                                    .Children<JObject>()
+                                    .FirstOrDefault(x => (bool?)x["default"] == true)
+                                ??
+                                jo["hlsSource"]?
+                                    .FirstOrDefault() as JObject;
+
+                            if (selectedItem != null)
+                            {
+                                string audioId = selectedItem["audioId"]?.ToString();
+                                if (!string.IsNullOrEmpty(audioId))
+                                    watch.track_id = audioId;
+
+                                if (selectedItem["quality"] is JObject qualityObj)
+                                {
+                                    foreach (var q in qualityObj.Children<JProperty>()
+                                        .OrderByDescending(p => int.TryParse(p.Name, out int n) ? n : 0))
+                                    {
+                                        if (!init.m4s && (q.Name == "2160" || q.Name == "1440"))
+                                            continue;
+
+                                        string link = (string)q.Value;
+                                        if (string.IsNullOrWhiteSpace(link))
+                                            continue;
+
+                                        if (string.IsNullOrEmpty(watch.resolution))
+                                            watch.resolution = q.Name;
+
+                                        link = link
+                                            .Split(new[] { " or " }, StringSplitOptions.RemoveEmptyEntries)
+                                            .FirstOrDefault()
+                                            .Trim();
+
+                                        var streamData = new StreamData()
+                                        {
+                                            id = streamId,
+                                            resolution = q.Name
+                                        };
+
+                                        streamquality.Append(HostStreamProxy(link, userdata: streamData), $"{q.Name}p");
+                                    }
+                                }
+                            }
+                        }
+
+                        if (init.debug)
+                        {
+                            Console.WriteLine("\nReferer: " + watch.requestReferer);
+                            Console.WriteLine("Origin: " + watch.requestOrigin);
+                            Console.WriteLine($"resolution: {watch.resolution} | track_id: {watch.track_id} | pnw: {watch.pnw_sec} | pnc: {watch.pnc?.Length ?? 0}");
+                        }
+
+                        if (!browser.IsCompleted)
+                            browser.SetPageResult(null);
+                    }
+                    catch
+                    {
+                        if (!browser.IsCompleted)
+                            browser.SetPageResult(null);
+                    }
+                };
 
                 await page.RouteAsync("**/*", async route =>
                 {
@@ -587,89 +683,17 @@ public class SpectreController : BaseOnlineController<ModuleConf>
                         else if (route.Request.Method == "POST" && route.Request.Url.Contains("/movies/"))
                         {
                             string newUrl = Regex.Replace(route.Request.Url, "/[0-9]+$", $"/{id_file}");
-
-                            var fetchHeaders = route.Request.Headers;
-                            fetchHeaders.TryAdd("Accept-Encoding", "gzip, deflate, br, zstd");
-                            fetchHeaders.TryAdd("Cache-Control", "no-cache");
-                            fetchHeaders.TryAdd("DNT", "1");
-                            fetchHeaders.TryAdd("Pragma", "no-cache");
-                            fetchHeaders.TryAdd("Priority", "u=1, i");
-                            fetchHeaders.TryAdd("Sec-Fetch-Dest", "empty");
-                            fetchHeaders.TryAdd("Sec-Fetch-Mode", "cors");
-                            fetchHeaders.TryAdd("Sec-Fetch-Site", "same-origin");
-                            fetchHeaders.TryAdd("Sec-Fetch-Storage-access", "active");
-
-                            var fetchResponse = await route.FetchAsync(new RouteFetchOptions
-                            {
-                                Url = newUrl,
-                                Method = "POST",
-                                Headers = fetchHeaders,
-                                PostData = route.Request.PostDataBuffer
-                            }).ConfigureAwait(false);
-
-                            string json = await fetchResponse.TextAsync().ConfigureAwait(false);
-                            var jo = JsonConvert.DeserializeObject<JObject>(json);
-
-                            watch.requestReferer = route.Request.Headers["referer"];
-                            watch.requestOrigin = route.Request.Headers["origin"];
-
-                            wsUri = jo.Value<string>("pnr") + $"?sid={jo.Value<string>("pnk")}&v=2.1&t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
-
-                            var selectedItem =
-                                jo["hlsSource"]
-                                    .Children<JObject>()
-                                    .FirstOrDefault(x => (bool?)x["default"] == true)
-                                ??
-                                jo["hlsSource"]
-                                    .FirstOrDefault() as JObject;
-
-                            foreach (var q in selectedItem["quality"].Children<JProperty>())
-                            {
-                                if (!init.m4s && (q.Name == "2160" || q.Name == "1440"))
-                                    continue;
-
-                                string link = (string)q.Value;
-                                if (string.IsNullOrWhiteSpace(link))
-                                    continue;
-
-                                if (string.IsNullOrEmpty(watch.resolution))
-                                    watch.resolution = q.Name;
-
-                                link = link
-                                    .Split(new[] { " or " }, StringSplitOptions.RemoveEmptyEntries)
-                                    .FirstOrDefault()
-                                    .Trim();
-
-                                var streamData = new StreamData()
-                                {
-                                    id = streamId,
-                                    resolution = q.Name
-                                };
-
-                                streamquality.Append(HostStreamProxy(link, userdata: streamData), $"{q.Name}p");
-                            }
-
-                            browser.SetPageResult(null);
-
-                            if (ModInit.conf.debug)
-                            {
-                                Console.WriteLine("\nReferer: " + watch.requestReferer);
-                                Console.WriteLine("Origin: " + watch.requestOrigin);
-                                Console.WriteLine("resolution: " + watch.resolution);
-                            }
-
-                            await route.FulfillAsync(new RouteFulfillOptions
-                            {
-                                Status = fetchResponse.Status,
-                                Body = json,
-                                Headers = fetchResponse.Headers
-                            }).ConfigureAwait(false);
+                            if (newUrl != route.Request.Url)
+                                await route.ContinueAsync(new RouteContinueOptions { Url = newUrl }).ConfigureAwait(false);
+                            else
+                                await route.ContinueAsync().ConfigureAwait(false);
                         }
                         else
                         {
                             if (browser.IsCompleted ||
                                 route.Request.Url.Contains("/stat") ||
                                 route.Request.Url.Contains("/lists.php") ||
+                                route.Request.Url.Contains(".m3u8") ||
                                 route.Request.Url.EndsWith(".cekh8i") ||
                                 route.Request.Url.EndsWith(".css") ||
                                 route.Request.Url.EndsWith(".svg") ||
@@ -693,7 +717,7 @@ public class SpectreController : BaseOnlineController<ModuleConf>
                 await browser.WaitPageResult(15);
             }
 
-            return (watch, streamquality, wsUri);
+            return (watch, streamquality);
         }
         catch
         {
