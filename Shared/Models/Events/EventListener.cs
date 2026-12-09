@@ -34,6 +34,8 @@ public class EventListener
 
     public static Func<EventSisiChannels, ActionResult> SisiChannels;
 
+    public static Func<Shared.Models.Base.BaseSettings, string> SisiRoute;
+
     public static Func<EventSisiPlaylistResult, ActionResult> SisiPlaylistResult;
 
     public static Func<EventSisiOnResult, ActionResult> SisiOnResult;
