@@ -1,6 +1,8 @@
-﻿using Shared;
+﻿using Microsoft.AspNetCore.Http;
+using Shared;
 using Shared.Models.Events;
 using System;
+using System.Net;
 using System.Runtime;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,13 +18,21 @@ public static class GCMode
     private static long _workTimer;
     private static long _keepAliveTimeout = TimeSpan.FromSeconds(90).Ticks;
 
+    // Chromium's own health check (CronBrowserDisconnected) hits this every minute,
+    // which would otherwise keep the 90s idle window from ever elapsing.
+    static bool IsChromiumPing(HttpContext ctx) =>
+        ctx != null
+        && ctx.Request.Path == "/api/chromium/ping"
+        && ctx.Connection.RemoteIpAddress is { } ip
+        && IPAddress.IsLoopback(ip);
+
     public static void Initialization()
     {
         if (CoreInit.conf.lowMemoryMode)
         {
             EventListener.Middleware += (first, e) =>
             {
-                if (first)
+                if (first && !IsChromiumPing(e.httpContext))
                 {
                     Interlocked.Exchange(ref _lastRequestTicks, DateTime.UtcNow.Ticks);
                     Interlocked.Exchange(ref collect, 1);
