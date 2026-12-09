@@ -52,6 +52,160 @@
     return {};
   }
 
+  function fallbackVoiceKey(name) {
+    return typeof name === 'string' ? name.trim().replace(/\s+/g, ' ').toLowerCase() : '';
+  }
+
+  function fallbackRows(html, selector) {
+    var document = new DOMParser().parseFromString(html, 'text/html');
+    return Array.from(document.querySelectorAll(selector + '[data-json]'), function (node) {
+      var row = JSON.parse(node.getAttribute('data-json'));
+      row.season = Number(node.getAttribute('s') || row.s);
+      row.episode = Number(node.getAttribute('e') || row.e);
+      row.text = node.textContent;
+      row.active = node.classList.contains('active');
+      return row;
+    });
+  }
+
+  function findEpisodeFallback(item, candidates, signal) {
+    var base = new URL(Defined.localhost);
+    var litePath = new URL('lite/', base).pathname;
+    var voice = fallbackVoiceKey(item.voice_name);
+    var seasonNumber = Number(item.season);
+    var episodeNumber = Number(item.episode);
+
+    function read(url, json) {
+      return Promise.resolve().then(function () {
+        if (!url || signal.aborted) throw new Error('Invalid episode lookup');
+        var path = new URL(url, base);
+        if (path.origin !== base.origin || !path.pathname.startsWith(litePath)) {
+          throw new Error('Episode lookup must use Lampac');
+        }
+        return fetch(account(path.href), { signal: signal, redirect: 'error', headers: addHeaders() });
+      }).then(function (response) {
+        if (!response.ok) throw new Error('Episode lookup returned HTTP ' + response.status);
+        return json ? response.json() : response.text();
+      });
+    }
+
+    function resolveEpisode(candidate) {
+      var voiceConfirmed = false;
+      return read(candidate.index).then(function (html) {
+        var season = fallbackRows(html, '.videos__item').find(function (row) {
+          return row.method === 'link' && !row.similar && row.season === seasonNumber;
+        });
+        return season ? read(season.url) : html;
+      }).then(function (html) {
+        var voices = fallbackRows(html, '.videos__button');
+        var selected = voices.find(function (row) { return fallbackVoiceKey(row.text) === voice; });
+        if (voices.length && !selected) return null;
+        voiceConfirmed = Boolean(selected && selected.active);
+        if (!selected || selected.active) return html;
+        return read(selected.url).then(function (selection) {
+          voiceConfirmed = fallbackRows(selection, '.videos__button').some(function (row) {
+            return row.active && fallbackVoiceKey(row.text) === voice;
+          });
+          return voiceConfirmed ? selection : null;
+        });
+      }).then(function (html) {
+        if (!html) return null;
+        var episode = fallbackRows(html, '.videos__item').find(function (row) {
+          return row.season === seasonNumber && row.episode === episodeNumber &&
+            (row.method === 'play' || row.method === 'call') &&
+            (voiceConfirmed || fallbackVoiceKey(row.voice_name) === voice);
+        });
+        return episode && episode.method === 'call' ? read(episode.url, true) : episode;
+      }).then(function (media) {
+        if (signal.aborted || !media || media.rch || media.accsdb ||
+            typeof media.url !== 'string' || !media.url || (media.vast && media.vast.url)) return null;
+        var quality = {};
+        Object.keys(media.quality || {}).forEach(function (label) {
+          if (typeof media.quality[label] === 'string') quality[label] = media.quality[label].split(' or ')[0];
+        });
+        var preferred = Object.keys(quality).find(function (label) {
+          return parseInt(label, 10) === Number(Lampa.Storage.field('video_quality_default'));
+        });
+        var url = new URL(quality[preferred] || media.url.split(' or ')[0], base);
+        if ((url.protocol === 'http:' || url.protocol === 'https:') && url.href !== new URL(item.url, base).href) {
+          return { url: url.href, quality: quality, media: media, name: candidate.name };
+        }
+        return null;
+      });
+    }
+
+    function next(index) {
+      if (index >= candidates.length || signal.aborted) return Promise.resolve(null);
+      return resolveEpisode(candidates[index]).then(function (result) {
+        return result || next(index + 1);
+      }, function () {
+        return next(index + 1);
+      });
+    }
+    return next(0);
+  }
+
+  function installEpisodeFailover(item, candidates) {
+    var voice = fallbackVoiceKey(item.voice_name);
+    if (!candidates.length || !item.season || !item.episode || !voice || voice === 'неизвестно' ||
+        item.url_reserve || item.error || Lampa.Storage.field('player') !== 'inner' ||
+        typeof fetch !== 'function' || typeof AbortController !== 'function' || typeof DOMParser !== 'function' ||
+        typeof Lampa.Player.playdata !== 'function' || !Lampa.PlayerVideo) return;
+    var tried = false;
+    item.error = function (work, resume) {
+      if (tried || Lampa.Player.playdata() !== work) return;
+      tried = true;
+      var failedVideo = Lampa.PlayerVideo.video();
+      var position = Number(failedVideo && failedVideo.currentTime);
+      if (!Number.isFinite(position)) position = 0;
+      var lookup = new AbortController();
+      var deadline = setTimeout(cancel, 10000);
+      function cancel() { lookup.abort(); }
+      Lampa.Player.listener.follow('destroy', cancel);
+      function clearLookup() {
+        clearTimeout(deadline);
+        Lampa.Player.listener.remove('destroy', cancel);
+      }
+      return Promise.resolve().then(function () {
+        return findEpisodeFallback(work, candidates, lookup.signal);
+      }).then(function (next) {
+        clearLookup();
+        if (!next || lookup.signal.aborted || Lampa.Player.playdata() !== work ||
+            Lampa.PlayerVideo.video() !== failedVideo) return;
+
+        work.url = next.url;
+        work.quality = next.quality;
+        ['headers', 'segments', 'subtitles', 'subtitles_call', 'hls_manifest_timeout'].forEach(function (key) {
+          if (next.media[key] === undefined) delete work[key];
+          else work[key] = next.media[key];
+        });
+
+        var readyTimeout = setTimeout(cleanup, 12000);
+        function cleanup() {
+          clearTimeout(readyTimeout);
+          Lampa.PlayerVideo.listener.remove('loadeddata', ready);
+          Lampa.Player.listener.remove('destroy', cleanup);
+        }
+        function ready() {
+          if (Lampa.Player.playdata() !== work || Lampa.PlayerVideo.video() === failedVideo) return;
+          cleanup();
+          if (typeof Lampa.Player.subtitles === 'function') Lampa.Player.subtitles(work.subtitles || []);
+          if (position > 0) {
+            if (work.timeline) {
+              work.timeline.time = position;
+              work.timeline.continued = true;
+            }
+            Lampa.PlayerVideo.to(position);
+          }
+        }
+        Lampa.PlayerVideo.listener.follow('loadeddata', ready);
+        Lampa.Player.listener.follow('destroy', cleanup);
+        resume(next.url);
+        Lampa.Noty.show(Lampa.Lang.translate('lampac_try_source').replace('{source}', escapeHtml(next.name)));
+      }, clearLookup);
+    };
+  }
+
   function formatEpisodeNumber(episodeNumber) {
     return (episodeNumber < 10 ? '0' : '') + episodeNumber;
   }
@@ -758,8 +912,18 @@
         }
       }
     };
+    this.enableEpisodeFailover = function (item, currentSource) {
+      var _this = this;
+      var candidates = Object.keys(sources).filter(function (key) {
+        return key !== currentSource && sources[key].show && sources[key].url;
+      }).slice(0, 2).map(function (key) {
+        return { index: _this.requestParams(sources[key].url), name: Lampa.Utils.clearHtmlTags(sources[key].name || key) };
+      });
+      installEpisodeFailover(item, candidates);
+    };
     this.display = function (videos) {
       var _this5 = this;
+      var currentSource = balanser;
       if (videos.length > 1 && videos.every(function (video) {
         return video.season > 0 && video.episode > 0;
       })) {
@@ -812,6 +976,7 @@
                                   cell.subtitles = stream.subtitles;
                                   _this5.orUrlReserve(cell);
                                   _this5.setDefaultQuality(cell);
+                                  _this5.enableEpisodeFailover(cell, currentSource);
                                   elem.mark();
                                 } else {
                                   cell.url = '';
@@ -832,6 +997,7 @@
                     }
                     _this5.orUrlReserve(cell);
                     _this5.setDefaultQuality(cell);
+                    if (typeof cell.url === 'string') _this5.enableEpisodeFailover(cell, currentSource);
                     playlist.push(cell);
                   }); //Lampa.Player.playlist(playlist)
                 } else {
@@ -842,6 +1008,7 @@
                   var element = first;
                   element.isonline = true;
                   {player-inner}
+                  _this5.enableEpisodeFailover(element, currentSource);
                   Lampa.Player.play(element);
                   Lampa.Player.playlist(playlist);
                   if (element.subtitles_call) _this5.loadSubtitles(element.subtitles_call);
@@ -2095,6 +2262,12 @@
         uk: 'Пошук на ({balanser}) не дав результатів',
         en: 'Search on ({balanser}) did not return any results',
         zh: '搜索 ({balanser}) 未返回任何结果'
+      },
+      lampac_try_source: {
+        ru: 'Пробуем источник {source}',
+        uk: 'Пробуємо джерело {source}',
+        en: 'Trying {source}',
+        zh: '正在尝试 {source}'
       },
       lampac_balanser_timeout: {
         //
