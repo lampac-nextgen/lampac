@@ -104,3 +104,43 @@ public record EventNwsConnected(string connectionId, RequestModel requestInfo, N
 public record EventNwsDisconnected(string connectionId);
 
 public record EventNwsMessage(string connectionId, string method, JsonElement args);
+
+public enum EcoModeAction
+{
+    Status,
+    Sleep,
+    Wake
+}
+
+public sealed class EcoSubsystemInfo
+{
+    public string id { get; set; }
+    public string name { get; set; }
+    public bool enabled { get; set; }
+    public bool running { get; set; }
+    public bool sleeping { get; set; }
+    public int activeJobs { get; set; }
+    public DateTimeOffset? lastActivityUtc { get; set; }
+    public long? memoryBytes { get; set; }
+    public string note { get; set; }
+}
+
+public sealed class EventEcoMode
+{
+    public EcoModeAction Action { get; }
+    public string Target { get; }
+    public bool Force { get; }
+    public bool WakeOnEcho { get; }
+    public List<EcoSubsystemInfo> Subsystems { get; } = new();
+
+    public EventEcoMode(EcoModeAction action, string target = null, bool force = false, bool wakeOnEcho = false)
+    {
+        Action = action;
+        Target = target;
+        Force = force;
+        WakeOnEcho = wakeOnEcho;
+    }
+
+    public bool Matches(string id)
+        => string.IsNullOrEmpty(Target) || string.Equals(Target, id, StringComparison.OrdinalIgnoreCase);
+}
