@@ -28,6 +28,9 @@ public static class LampaPluginBuilder
         bool useTokenRoutes,
         string routeToken)
     {
+        if (initPlugins.googlecast)
+            AddPlugin(target, "googlecast", "Google Cast", useTokenRoutes, routeToken, worktoken: false);
+
         if (initPlugins.dlna && ModuleLoaded("DLNA"))
             AddPlugin(target, "dlna", "DLNA", useTokenRoutes, routeToken, worktoken: true);
 
