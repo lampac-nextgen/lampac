@@ -6,6 +6,7 @@ using Shared.Models.Base;
 using Shared.PlaywrightCore;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -42,7 +43,7 @@ public class KinobaseController : BaseOnlineController<ModuleConf>
 
                return black_magic(ongettourl);
            },
-           streamfile => HostStreamProxy(streamfile)
+           streamfile => string.Join(" or ", streamfile.Split(" or ").Select(i => HostStreamProxy(i)))
         );
 
         #region search

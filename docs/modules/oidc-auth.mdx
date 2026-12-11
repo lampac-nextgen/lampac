@@ -1,0 +1,150 @@
+---
+title: "OidcAuth: вход через OpenID Connect и QR-код"
+sidebarTitle: "OidcAuth"
+description: "Вход в Lampac через Authelia, Authentik, Keycloak и любой OIDC-провайдер: редирект по кнопке, встроенный SVG QR-код, подтверждение с авторизованного устройства, JWKS и автопривязка UID."
+keywords: ["OidcAuth", "OIDC", "OpenID Connect", "Authelia", "Authentik", "Keycloak", "QR-вход", "JWKS", "PKCE", "accsdb"]
+---
+
+**OidcAuth** — модуль из `Modules/Community/OidcAuth` для авторизации в Lampa через OpenID Connect (Authelia, Authentik, Keycloak, Pocket ID и др.) поверх стандартного `accsdb` и `users.json`.
+
+На всех устройствах пользователя сохраняется единый `uid` (`lampac_unic_id`), поэтому история просмотра, закладки и timecode синхронизируются автоматически.
+
+## Возможности
+
+<Columns cols={2}>
+  <Card title="Редирект в IdP и PKCE" icon="key-round">
+    Вход по кнопке через Authorization Code + PKCE S256 с поддержкой `auto`, `client_secret_basic`, `client_secret_post` и `none`.
+  </Card>
+  <Card title="Встроенный SVG QR-код" icon="qr-code">
+    QR генерируется внутри Lampac (`/oidc/link/{code}/qr.svg`) — без сторонних сервисов и утечки одноразовых ссылок.
+  </Card>
+  <Card title="Подтверждение с устройства" icon="smartphone">
+    Если на телефоне уже выполнен вход в Lampa, сканирование QR позволяет подтвердить ТВ одним нажатием без повторного входа в IdP.
+  </Card>
+  <Card title="JWKS и сохранение UID" icon="shield-check">
+    Опциональная проверка подписи `id_token` по JWKS (`RS*`/`PS*`/`ES*`) и автоматическая привязка существующего `lampac_unic_id` при первом входе.
+  </Card>
+</Columns>
+
+## Быстрый старт
+
+<Steps>
+  <Step title="Включите модуль">
+    Установите `"enable": true` в `Modules/Community/OidcAuth/manifest.json` (или скопируйте каталог модуля в `mods/OidcAuth/`).
+  </Step>
+  <Step title="Создайте OIDC-клиент в IdP">
+    Укажите Redirect URI `https://<ваш-домен-lampac>/oidc/callback`, включите Authorization Code + PKCE S256 и scopes `openid profile email`.
+  </Step>
+  <Step title="Добавьте секцию OidcAuth в init.conf">
+    Задайте `authority`, `clientId`, `publicUrl` (и `clientSecret`, если клиент confidential). Модуль сам включит `accsdb.enable` и установит экран входа в `plugins/override/deny.js`.
+  </Step>
+  <Step title="Проверьте конфигурацию">
+    Выполните `curl -fsS http://127.0.0.1:9118/oidc/config` — поля `enabled` и `denyInstalled` должны быть `true`.
+  </Step>
+</Steps>
+
+## Конфигурация (`init.conf`)
+
+```json
+{
+  "OidcAuth": {
+    "enable": true,
+    "overrideDeny": true,
+    "name": "Authelia",
+    "authority": "https://auth.example.com",
+    "publicUrl": "https://lampa.example.com",
+    "clientId": "lampac",
+    "clientSecret": "YOUR_SECRET",
+    "clientAuthMethod": "auto",
+    "scopes": "openid profile email",
+    "verifyIdTokenSignature": true,
+    "bindExistingUid": true,
+    "allowDeviceApprove": true,
+    "defaultGroup": 0,
+    "defaultExpiresDays": 0,
+    "unlinkedLog": true
+  }
+}
+```
+
+| Параметр | По умолчанию | Назначение |
+| --- | --- | --- |
+| `enable` | `false` | Включает модуль и автоматически активирует `accsdb.enable` |
+| `overrideDeny` | `true` | Устанавливает экран входа в `plugins/override/deny.js` (с резервной копией `deny.js.before-oidc`) |
+| `name` | `"OIDC"` | Название провайдера на кнопках входа и экране подтверждения |
+| `authority` | `""` | Базовый URL (Issuer) OIDC-провайдера |
+| `publicUrl` | `""` | Публичный адрес Lampac для `redirect_uri` и QR-ссылки |
+| `clientId` | `""` | Идентификатор OIDC-клиента |
+| `clientSecret` | `""` | Секрет confidential-клиента; пусто для public-клиента |
+| `clientAuthMethod` | `"auto"` | Метод аутентификации клиента: `auto`, `client_secret_basic`, `client_secret_post`, `none` |
+| `scopes` | `"openid profile email"` | Запрашиваемые OIDC scopes |
+| `verifyIdTokenSignature` | `false` | Проверять подпись `id_token` по `jwks_uri` (`RS256/384/512`, `PS256/384/512`, `ES256/384/512`) |
+| `bindExistingUid` | `true` | Привязывать существующий `lampac_unic_id` с устройства при первом входе нового `sub` |
+| `allowDeviceApprove` | `true` | Разрешить подтверждение QR в одно нажатие с уже авторизованного устройства |
+| `defaultGroup` | `0` | Группа для новых пользователей |
+| `defaultExpiresDays` | `0` | Срок действия записи в днях (`0` — бессрочно) |
+| `unlinkedLog` | `true` | Журналировать новые привязки в `logs/oidc/unlinked.log` |
+
+<Note>
+  Если в Docker примонтированы отдельные файлы в `/lampac/plugins/override/`, монтируйте каталог целиком (`./plugins:/lampac/plugins/override`) с правами записи для UID 1000, чтобы модуль смог записать `deny.js`.
+</Note>
+
+## Примеры настройки IdP
+
+<Tabs>
+  <Tab title="Authelia">
+    ```yaml
+    identity_providers:
+      oidc:
+        clients:
+          - client_id: lampac
+            client_name: Lampa
+            client_secret: '$pbkdf2-sha512$...'
+            public: false
+            authorization_policy: two_factor
+            redirect_uris:
+              - https://lampa.example.com/oidc/callback
+            scopes: [openid, profile, email]
+            grant_types: [authorization_code]
+            response_types: [code]
+            token_endpoint_auth_method: client_secret_basic
+            require_pkce: true
+            pkce_challenge_method: S256
+    ```
+  </Tab>
+  <Tab title="Authentik">
+    - **Client type:** Confidential или Public (PKCE S256 обязателен всегда).
+    - **Redirect URI:** `https://lampa.example.com/oidc/callback`.
+    - **Subject Mode:** хэшированный идентификатор или UUID (не email/username).
+    - **Authority:** `https://auth.example.com/application/o/<slug>/`.
+  </Tab>
+  <Tab title="Keycloak">
+    - **Standard Flow:** включён, **PKCE:** S256.
+    - **Valid Redirect URIs:** `https://lampa.example.com/oidc/callback`.
+    - **Authority:** `https://keycloak.example.com/realms/<realm>`.
+  </Tab>
+</Tabs>
+
+## Привязка существующего `uid` и синхронизация
+
+- Если OIDC `sub` уже привязан в `users.json` — всегда выдаётся его существующий `uid`, чтобы все устройства пользователя синхронизировали историю и закладки.
+- Если `sub` входит впервые и `bindExistingUid: true`:
+  - при наличии незабаненной и непривязанной записи с `id == <lampac_unic_id>` модуль привязывает `sub` к ней;
+  - если записи ещё не было, но на устройстве уже есть валидный `lampac_unic_id` (`[a-z0-9]{6,64}`), создаётся запись с этим же `id` — накопленные в SQLite Sync/TimeCode данные сохраняются;
+  - уже привязанный к чужому `oidc_sub` или забаненный `uid` перехватить нельзя — в таком случае генерируется новый случайный `uid`.
+
+## Маршруты
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/oidc/config` | Статус модуля, имя провайдера и активные опции |
+| `GET` | `/oidc/login` | Редирект в IdP (PKCE S256, `state`, `nonce`) |
+| `GET` | `/oidc/callback` | Обмен `code`, валидация `id_token`, `userinfo`, привязка `uid` |
+| `POST` | `/oidc/link` | Генерация кода QR (`{ link, url, qrUrl }`, TTL 10 мин) |
+| `GET` | `/oidc/link/{code}/qr.svg` | Встроенный SVG QR-код |
+| `GET` | `/oidc/link/{code}` | Подтверждение с устройства или переход в IdP |
+| `POST` | `/oidc/link/{code}/approve` | Подтверждение QR действующим `uid` с авторизованного устройства |
+| `GET` | `/oidc/link/{code}/status` | Одноразовая выдача `uid` для ТВ |
+| `GET` | `/oidc/status?uid=` | Проверка статуса `uid` |
+| `GET` | `/oidc/logout` | Редирект на `end_session_endpoint` |
+| `GET` | `/oidc/deny.js` | Диагностическая отдача исходного `deny.js` |

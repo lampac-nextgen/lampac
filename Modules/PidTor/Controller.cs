@@ -377,6 +377,9 @@ public class PiTor : BaseOnlineController
         if (!init.enable)
             return StatusCode(403);
 
+        if (!IsInfoHash(id))
+            return StatusCode(400);
+
         if (NoAccessGroup(init, out string error_msg))
             return Json(new { accsdb = true, msg = error_msg });
 
@@ -430,7 +433,7 @@ public class PiTor : BaseOnlineController
             var ts = gots();
 
             string magnet = $"magnet:?xt=urn:btih:{id}&" + tr;
-            string hash = await Http.Post($"{ts.host}/torrents", "{\"action\":\"add\",\"link\":\"" + magnet + "\",\"title\":\"\",\"poster\":\"\",\"save_to_db\":false}", timeoutSeconds: 15, headers: ts.header);
+            string hash = await Http.Post($"{ts.host}/torrents", AddTorrentBody(magnet), timeoutSeconds: 15, headers: ts.header);
             if (hash == null)
                 return e.Fail("torrents:add");
 
@@ -473,6 +476,12 @@ public class PiTor : BaseOnlineController
     }
 
 
+    static bool IsInfoHash(string id)
+        => id != null && Regex.IsMatch(id, "^[a-zA-Z0-9]{32,64}$");
+
+    static string AddTorrentBody(string magnet)
+        => JsonSerializer.Serialize(new { action = "add", link = magnet, title = "", poster = "", save_to_db = false });
+
     [HttpGet]
     [Route("lite/pidtor/s{id}")]
     async public Task<ActionResult> Stream(string id, short tsid = -1)
@@ -480,6 +489,9 @@ public class PiTor : BaseOnlineController
         var init = ModInit.conf;
         if (!init.enable)
             return StatusCode(403);
+
+        if (!IsInfoHash(id))
+            return StatusCode(400);
 
         if (NoAccessGroup(init, out string error_msg))
             return Json(new { accsdb = true, msg = error_msg });
@@ -491,7 +503,7 @@ public class PiTor : BaseOnlineController
         string magnet = $"magnet:?xt=urn:btih:{id}&" + Regex.Replace(HttpContext.Request.QueryString.Value.Remove(0, 1), "&(account_email|uid|token|nws_id|tsid)=[^&]+", "").Replace("&.m3u8", "");
 
         #region auth_stream
-        async Task<ActionResult> auth_stream(string host, string login, string passwd, bool aes, string uhost = null, Dictionary<string, string> addheaders = null)
+        async Task<ActionResult> auth_stream(string host, string login, string passwd, bool aes, string uhost = null, Dictionary<string, string> addheaders = null, bool ownServer = false)
         {
             if (aes)
             {
@@ -523,7 +535,7 @@ public class PiTor : BaseOnlineController
             {
                 hash = await Http.Post(
                     $"{host}/torrents",
-                    "{\"action\":\"add\",\"link\":\"" + magnet + "\",\"title\":\"\",\"poster\":\"\",\"save_to_db\":false}",
+                    AddTorrentBody(magnet),
                     timeoutSeconds: 15,
                     headers: HeadersModel.Init(
                         addheaders,
@@ -547,12 +559,23 @@ public class PiTor : BaseOnlineController
                 return Redirect($"{uhost ?? host}/{payload}");
             }
 
-            if (ModInit.conf.gst)
-                return Redirect($"{uhost ?? host}/gst/{hash}/master.m3u8?index={index}");
-
-            return Redirect($"{uhost ?? host}/stream?link={hash}&index={index}&play");
+            string media = ModInit.conf.gst
+                ? $"{uhost ?? host}/gst/{hash}/master.m3u8?index={index}"
+                : $"{uhost ?? host}/stream?link={hash}&index={index}&play";
+            return Redirect(ownServer ? ownMedia(media) : media);
         }
         #endregion
+
+        string ownMedia(string uri)
+        {
+            var user = requestInfo.user;
+            if (!CoreInit.conf.accsdb.enable || user == null)
+                return uri;
+
+            bool Matches(string id) => !string.IsNullOrWhiteSpace(id) && ReferenceEquals(CoreInit.conf.accsdb.findUser(id), user);
+            string identity = Matches(user.id) ? user.id : user.ids?.FirstOrDefault(Matches);
+            return string.IsNullOrEmpty(identity) ? uri : uri + "&uid=" + Uri.EscapeDataString(identity);
+        }
 
         if ((init.torrs == null || init.torrs.Length == 0) && (init.auth_torrs == null || init.auth_torrs.Count == 0))
         {
@@ -561,13 +584,13 @@ public class PiTor : BaseOnlineController
                 string accs = System.IO.File.ReadAllText("data/ts/accs.db");
                 string passwd = Regex.Match(accs, "\"ts\":\"([^\"]+)\"").Groups[1].Value;
 
-                return await auth_stream($"http://{CoreInit.conf.listen.localhost}:{ModInit.tsport}", "ts", passwd, false, uhost: $"{host}/ts");
+                return await auth_stream($"http://{CoreInit.conf.listen.localhost}:{ModInit.tsport}", "ts", passwd, false, uhost: $"{host}/ts", ownServer: true);
             }
 
             if (ModInit.conf.gst)
-                return Redirect($"{host}/ts/gst/{id}/master.m3u8?index={index}");
+                return Redirect(ownMedia($"{host}/ts/gst/{id}/master.m3u8?index={index}"));
 
-            return Redirect($"{host}/ts/stream?link={HttpUtility.UrlEncode(magnet)}&index={index}&play");
+            return Redirect(ownMedia($"{host}/ts/stream?link={HttpUtility.UrlEncode(magnet)}&index={index}&play"));
         }
 
         if (init.auth_torrs?.FirstOrDefault(i => i.enable) != null)

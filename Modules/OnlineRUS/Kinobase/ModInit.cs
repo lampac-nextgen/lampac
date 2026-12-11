@@ -63,7 +63,11 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
             displayindex = 505,
             httpversion = 2,
             stream_access = "apk,cors,web",
-            geostreamproxy = ["ALL"]
+            geostreamproxy = ["ALL"],
+            // the CDN drops requests with a Windows user-agent
+            headers_stream = HeadersModel.Init(
+                ("user-agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            ).ToDictionary()
         });
     }
 
