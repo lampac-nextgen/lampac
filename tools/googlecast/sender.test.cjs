@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../../Modules/LampaWeb/plugins/google-cast.js'), 'utf8');
 
-function harness({ secure = true, sdk = true } = {}) {
+function harness({ secure = true, sdk = true, language } = {}) {
     const notices = [], scripts = [], launchers = [], headButtons = [], timers = new Map(), calls = [];
     let id = 0, tubeDefinition, video, activeSession = null, loadError, buildError, deferredMedia;
     function bus() {
@@ -69,6 +69,7 @@ function harness({ secure = true, sdk = true } = {}) {
         setInterval(fn) { timers.set(++id, {fn, interval: true}); return id; }, clearInterval(key) { timers.delete(key); },
         $(button) { return {on(name, fn) { button['on' + name] = fn; }}; }
     };
+    if (language) window.Lampa.Storage = {get: (key, fallback) => key === 'language' ? language : fallback};
     if (sdk) window.cast = {framework};
     video = local();
     vm.runInNewContext(source, {window, Promise, console});
@@ -264,4 +265,24 @@ test('replaced rendered launcher keeps explicit source click and home recall thr
     homeClone.className = 'head__action selector homelab-google-cast';
     homeClone.click(); await h.tick();
     assert.equal(h.calls.filter(x => x[0] === 'player-play').length, 1);
+});
+
+test('Cast notices use the selected language and fall back to English', async () => {
+    const noticesByLanguage = [
+        ['ru', 'не удалось подключиться к ТВ', 'Выбранная аудиодорожка недоступна для Cast.'],
+        ['uk-UA', 'Не вдалося підключитися до телевізора.', 'Вибрана аудіодоріжка недоступна для трансляції.'],
+        ['zh_CN', '无法连接到电视。', '所选音轨无法投放。'],
+        ['fr', 'Could not connect to the TV.', 'The selected audio track is unavailable for Cast.']
+    ];
+    for (const [language, sessionError, audioError] of noticesByLanguage) {
+        const h = harness({language});
+        h.connect('SESSION_START_FAILED');
+        assert.equal(h.notices[0], 'Google Cast: ' + sessionError, language);
+
+        h.open();
+        h.buildFail(new Error('cast_audio_unavailable'));
+        h.connect();
+        await h.tick();
+        assert.equal(h.notices[1], 'Google Cast: ' + audioError + ' [cast_audio_unavailable]', language);
+    }
 });

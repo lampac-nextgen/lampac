@@ -9,32 +9,120 @@
     var homeLauncher;
     var SDK = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
 
-    var english = {
-        'не удалось выполнить команду; проверьте соединение с ТВ': 'Command failed. Check the TV connection.',
-        'локальное видео не восстановилось': 'Local playback could not be restored.',
-        'не удалось восстановить позицию': 'Playback position could not be restored.',
-        'описание источника недоступно': 'Media source information is unavailable.',
-        'ТВ не подтвердил выбранное видео': 'The TV did not confirm the selected media.',
-        'загрузка на ТВ не удалась; локальное видео сохранено': 'TV playback failed. Local playback continues.',
-        'ТВ не может воспроизвести источник': 'The TV cannot play this source.',
-        'громкость недоступна': 'Volume control is unavailable.',
-        'медиасеанс завершён': 'The media session has ended.',
-        'не удалось подключиться к ТВ': 'Could not connect to the TV.',
-        'Состояние ТВ не подтверждено; локальное видео оставлено на паузе.': 'TV state is unconfirmed. Local playback is paused.'
+    var noticeTranslations = {
+        en: {
+            'не удалось выполнить команду; проверьте соединение с ТВ': 'Command failed. Check the TV connection.',
+            'локальное видео не восстановилось': 'Local playback could not be restored.',
+            'не удалось восстановить позицию': 'Playback position could not be restored.',
+            'описание источника недоступно': 'Media source information is unavailable.',
+            'ТВ не подтвердил выбранное видео': 'The TV did not confirm the selected media.',
+            'загрузка на ТВ не удалась; локальное видео сохранено': 'TV playback failed. Local playback continues.',
+            'ТВ не может воспроизвести источник': 'The TV cannot play this source.',
+            'громкость недоступна': 'Volume control is unavailable.',
+            'медиасеанс завершён': 'The media session has ended.',
+            'не удалось подключиться к ТВ': 'Could not connect to the TV.',
+            'Состояние ТВ не подтверждено; локальное видео оставлено на паузе.': 'TV state is unconfirmed. Local playback is paused.'
+        },
+        uk: {
+            'не удалось выполнить команду; проверьте соединение с ТВ': "Не вдалося виконати команду. Перевірте з’єднання з телевізором.",
+            'локальное видео не восстановилось': "Не вдалося відновити локальне відтворення.",
+            'не удалось восстановить позицию': "Не вдалося відновити позицію відтворення.",
+            'описание источника недоступно': "Відомості про джерело недоступні.",
+            'ТВ не подтвердил выбранное видео': "Телевізор не підтвердив вибране відео.",
+            'загрузка на ТВ не удалась; локальное видео сохранено': "Не вдалося запустити відео на телевізорі. Локальне відтворення триває.",
+            'ТВ не может воспроизвести источник': "Телевізор не може відтворити це джерело.",
+            'громкость недоступна': "Регулювання гучності недоступне.",
+            'медиасеанс завершён': "Сеанс відтворення завершився.",
+            'не удалось подключиться к ТВ': "Не вдалося підключитися до телевізора.",
+            'Состояние ТВ не подтверждено; локальное видео оставлено на паузе.': "Стан телевізора не підтверджено. Локальне відтворення призупинено."
+        },
+        zh: {
+            'не удалось выполнить команду; проверьте соединение с ТВ': "无法执行命令。请检查与电视的连接。",
+            'локальное видео не восстановилось': "无法恢复本地播放。",
+            'не удалось восстановить позицию': "无法恢复播放位置。",
+            'описание источника недоступно': "无法获取媒体源信息。",
+            'ТВ не подтвердил выбранное видео': "电视未确认所选视频。",
+            'загрузка на ТВ не удалась; локальное видео сохранено': "电视播放失败。本地播放将继续。",
+            'ТВ не может воспроизвести источник': "电视无法播放此媒体源。",
+            'громкость недоступна': "无法调节音量。",
+            'медиасеанс завершён': "媒体会话已结束。",
+            'не удалось подключиться к ТВ': "无法连接到电视。",
+            'Состояние ТВ не подтверждено; локальное видео оставлено на паузе.': "无法确认电视状态。本地播放已暂停。"
+        }
     };
     var sourceErrors = {
-        cast_credentials: ['Источник требует авторизацию, недоступную приёмнику.', 'This source requires credentials unavailable to the receiver.'],
-        cast_audio_unavailable: ['Выбранная аудиодорожка недоступна для Cast.', 'The selected audio track is unavailable for Cast.'],
-        cast_subtitle_unavailable: ['Выбранные субтитры недоступны для Cast.', 'The selected subtitles are unavailable for Cast.'],
-        cast_quality_unavailable: ['Выбранное качество недоступно для Cast.', 'The selected quality is unavailable for Cast.'],
-        cast_drm: ['Для защищённого видео нужен совместимый DRM-приёмник.', 'This protected video requires a compatible DRM receiver.'],
-        cast_insecure_source: ['Источник недоступен через защищённый вход.', 'The source is unavailable through the secure entry point.'],
-        cast_media_origin: ['Некорректно настроен адрес медиасервера для ТВ.', 'The TV media server address is misconfigured.'],
-        cast_media_path: ['Этот маршрут медиасервера не разрешён для Cast.', 'This media server route is not allowed for Cast.'],
-        cast_media_unavailable: ['Медиасервер не отдал выбранное видео.', 'The media server did not return the selected video.'],
-        cast_playlist_unavailable: ['Не удалось прочитать HLS-плейлист.', 'The HLS playlist could not be read.'],
-        cast_sdk_unavailable: ['SDK Google Cast недоступен.', 'The Google Cast SDK is unavailable.'],
-        cast_source_unavailable: ['Формат или адрес источника недоступен для Cast.', 'This source format or address is unavailable for Cast.']
+        cast_credentials: {
+            ru: "Источник требует авторизацию, недоступную приёмнику.",
+            en: "This source requires credentials unavailable to the receiver.",
+            uk: "Для цього джерела потрібні облікові дані, недоступні пристрою.",
+            zh: "此媒体源需要接收设备无法获取的登录凭据。"
+        },
+        cast_audio_unavailable: {
+            ru: "Выбранная аудиодорожка недоступна для Cast.",
+            en: "The selected audio track is unavailable for Cast.",
+            uk: "Вибрана аудіодоріжка недоступна для трансляції.",
+            zh: "所选音轨无法投放。"
+        },
+        cast_subtitle_unavailable: {
+            ru: "Выбранные субтитры недоступны для Cast.",
+            en: "The selected subtitles are unavailable for Cast.",
+            uk: "Вибрані субтитри недоступні для трансляції.",
+            zh: "所选字幕无法投放。"
+        },
+        cast_quality_unavailable: {
+            ru: "Выбранное качество недоступно для Cast.",
+            en: "The selected quality is unavailable for Cast.",
+            uk: "Вибрана якість відео недоступна для трансляції.",
+            zh: "所选画质无法投放。"
+        },
+        cast_drm: {
+            ru: "Для защищённого видео нужен совместимый DRM-приёмник.",
+            en: "This protected video requires a compatible DRM receiver.",
+            uk: "Для цього захищеного відео потрібен пристрій із підтримкою відповідної системи DRM.",
+            zh: "此受保护的视频需要支持相应 DRM 的接收设备。"
+        },
+        cast_insecure_source: {
+            ru: "Источник недоступен через защищённый вход.",
+            en: "The source is unavailable through the secure entry point.",
+            uk: "Джерело недоступне через захищене підключення.",
+            zh: "无法通过安全入口访问此媒体源。"
+        },
+        cast_media_origin: {
+            ru: "Некорректно настроен адрес медиасервера для ТВ.",
+            en: "The TV media server address is misconfigured.",
+            uk: "Адресу медіасервера для телевізора налаштовано неправильно.",
+            zh: "电视所用的媒体服务器地址配置有误。"
+        },
+        cast_media_path: {
+            ru: "Этот маршрут медиасервера не разрешён для Cast.",
+            en: "This media server route is not allowed for Cast.",
+            uk: "Цей шлях на медіасервері недоступний для трансляції.",
+            zh: "此媒体服务器路径不允许用于投放。"
+        },
+        cast_media_unavailable: {
+            ru: "Медиасервер не отдал выбранное видео.",
+            en: "The media server did not return the selected video.",
+            uk: "Медіасервер не надав вибране відео.",
+            zh: "媒体服务器未返回所选视频。"
+        },
+        cast_playlist_unavailable: {
+            ru: "Не удалось прочитать HLS-плейлист.",
+            en: "The HLS playlist could not be read.",
+            uk: "Не вдалося прочитати список відтворення HLS.",
+            zh: "无法读取 HLS 播放列表。"
+        },
+        cast_sdk_unavailable: {
+            ru: "SDK Google Cast недоступен.",
+            en: "The Google Cast SDK is unavailable.",
+            uk: "SDK Google Cast недоступний.",
+            zh: "Google Cast SDK 不可用。"
+        },
+        cast_source_unavailable: {
+            ru: "Формат или адрес источника недоступен для Cast.",
+            en: "This source format or address is unavailable for Cast.",
+            uk: "Формат або адреса джерела недоступні для трансляції.",
+            zh: "此媒体源的格式或地址无法用于投放。"
+        }
     };
     function sourceFromMedia(m) {
         if (!m || !m.media || !window.LampaCastMedia) return null;
@@ -68,9 +156,14 @@
     }
     function fail(message) {
         var language = Lampa.Storage ? Lampa.Storage.get('language', 'en') : (window.navigator && window.navigator.language || 'en');
-        var russian = String(language).indexOf('ru') === 0;
-        if (sourceErrors[message]) message = sourceErrors[message][russian ? 0 : 1] + ' [' + message + ']';
-        else if (!russian) message = english[message] || message;
+        var locale = String(language || 'en').toLowerCase().split(/[-_]/)[0];
+        if (locale !== 'ru' && locale !== 'uk' && locale !== 'zh') locale = 'en';
+
+        if (Object.prototype.hasOwnProperty.call(sourceErrors, message)) {
+            message = sourceErrors[message][locale] + ' [' + message + ']';
+        } else if (locale !== 'ru' && Object.prototype.hasOwnProperty.call(noticeTranslations[locale], message)) {
+            message = noticeTranslations[locale][message];
+        }
         if (Lampa.Noty) Lampa.Noty.show('Google Cast: ' + message);
     }
     function panelMode(active) { Lampa.PlayerPanel.render().toggleClass('homelab-cast-active', active); }
