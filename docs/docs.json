@@ -269,6 +269,7 @@
                   "modules/telegram-auth",
                   "modules/telegram-auth-bot",
                   "modules/qr-auth",
+                  "modules/oidc-auth",
                   "modules/series-notify",
                   "modules/kit",
                   "modules/external-bind",

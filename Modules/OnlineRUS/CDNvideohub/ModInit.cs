@@ -3,7 +3,6 @@ using Shared.Models.Base;
 using Shared.Models.Events;
 using Shared.Models.Module;
 using Shared.Models.Module.Interfaces;
-using Shared.Models.Online.Settings;
 using Shared.Services;
 using System.Collections.Generic;
 
@@ -11,7 +10,7 @@ namespace CDNvideohub;
 
 public class ModInit : IModuleLoaded, IModuleOnline
 {
-    public static OnlinesSettings conf;
+    public static CDNvideohubSettings conf;
 
     public List<ModuleOnlineItem> Invoke(HttpContext httpContext, RequestModel requestInfo, string host, OnlineEventsModel args)
     {
@@ -38,14 +37,16 @@ public class ModInit : IModuleLoaded, IModuleOnline
 
     void updateConf()
     {
-        conf = ModuleInvoke.Init("CDNvideohub", new OnlinesSettings("CDNvideohub", "https://plapi.cdnvideohub.com", streamproxy: true)
+        conf = ModuleInvoke.Init("CDNvideohub", new CDNvideohubSettings()
         {
             displayindex = 540,
             rch_access = "apk,cors",
             stream_access = "apk,cors",
             httpversion = 2,
             headers = HeadersModel.Init(Http.defaultFullHeaders,
-                ("referer", "http://lostfilm5.org"),
+                ("accept", "application/json"),
+                ("origin", "https://lostfilm5.org"),
+                ("referer", "https://lostfilm5.org/"),
                 ("sec-fetch-dest", "empty"),
                 ("sec-fetch-mode", "cors"),
                 ("sec-fetch-site", "cross-site")

@@ -1,5 +1,6 @@
 #:sdk Microsoft.NET.Sdk.Web
 #:project ../GStreamer.csproj
+#:property PublishAot=false
 
 // dotnet run --file Modules/GStreamer/tests/mp4-slices.cs
 // Runs the compiled MP4 parser/slicer without loading native GStreamer.
