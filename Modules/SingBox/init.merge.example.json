@@ -1,0 +1,14 @@
+{
+  "SingBox": {
+    "enable": true,
+    "binaryPath": "",
+    "autoDownload": true,
+    "releaseVersion": "latest",
+    "inboundPort": 10880,
+    "routerPort": 10881,
+    "interceptHttp": true,
+    "interceptStreamProxy": true,
+    "registerGlobalProxies": true,
+    "logLevel": "warn"
+  }
+}
