@@ -45,9 +45,11 @@
     <Project Path="Modules/Adult/XvideosRED/XvideosRED.csproj" />
   </Folder>
   <Folder Name="/Modules/Community/">
+    <Project Path="Modules/Community/OidcAuth/OidcAuth.csproj" />
+    <Project Path="Modules/Community/QRAuth/QRAuth.csproj" />
     <Project Path="Modules/Community/TelegramAuth/TelegramAuth.csproj" />
     <Project Path="Modules/Community/TelegramAuthBot/TelegramAuthBot.csproj" />
-    <Project Path="Modules/Tg-notify.bot/Tg-notify.bot.csproj" />
+    <Project Path="Modules/SeriesNotify/SeriesNotify.csproj" />
   </Folder>
   <Folder Name="/Modules/ForkPlayerXML/">
     <Project Path="Modules/ForkPlayerXML/ForkXML.csproj" />
@@ -55,8 +57,12 @@
   <Folder Name="/Modules/LogUserRequest-Lite/">
     <Project Path="Modules/LogUserRequest-Lite/LogUserRequest.csproj" />
   </Folder>
+  <Folder Name="/Modules/NativeAppleTV/">
+    <Project Path="Modules/NativeAppleTV/NativeAppleTV.csproj" />
+  </Folder>
   <Folder Name="/Modules/OnlineAnime/">
     <Project Path="Modules/OnlineAnime/AiLiberty/AiLiberty.csproj" />
+    <Project Path="Modules/OnlineAnime/AniDub/AniDub.csproj" />
     <Project Path="Modules/OnlineAnime/AniLiberty/AniLiberty.csproj" />
     <Project Path="Modules/OnlineAnime/AniLibria/AniLibria.csproj" />
     <Project Path="Modules/OnlineAnime/Animebesst/Animebesst.csproj" />
@@ -99,6 +105,7 @@
     <Project Path="Modules/OnlinePaid/SakhTV/SakhTV.csproj" />
   </Folder>
   <Folder Name="/Modules/OnlineRUS/">
+    <Project Path="Modules/OnlineRUS/Aladin/Aladin.csproj" />
     <Project Path="Modules/OnlineRUS/CDNvideohub/CDNvideohub.csproj" />
     <Project Path="Modules/OnlineRUS/Collaps/Collaps.csproj" />
     <Project Path="Modules/OnlineRUS/FanCDN/FanCDN.csproj" />
@@ -108,10 +115,13 @@
     <Project Path="Modules/OnlineRUS/Kinobase/Kinobase.csproj" />
     <Project Path="Modules/OnlineRUS/Kinogo/Kinogo.csproj" />
     <Project Path="Modules/OnlineRUS/Kinotochka/Kinotochka.csproj" />
+    <Project Path="Modules/OnlineRUS/Lift/Lift.csproj" />
     <Project Path="Modules/OnlineRUS/LeProduction/LeProduction.csproj" />
     <Project Path="Modules/OnlineRUS/Mirage/Mirage.csproj" />
     <Project Path="Modules/OnlineRUS/Phantom/Phantom.csproj" />
     <Project Path="Modules/OnlineRUS/PizdatoeHD/PizdatoeHD.csproj" />
+    <Project Path="Modules/OnlineRUS/Redheadsound/Redheadsound.csproj" />
+    <Project Path="Modules/OnlineRUS/RuDub/RuDub.csproj" />
     <Project Path="Modules/OnlineRUS/RutubeMovie/RutubeMovie.csproj" />
     <Project Path="Modules/OnlineRUS/Spectre/Spectre.csproj" />
     <Project Path="Modules/OnlineRUS/VeoVeo/VeoVeo.csproj" />

@@ -1,4 +1,4 @@
-(function () {
+(function() {
   'use strict';
 
   var Defined = {
@@ -22,6 +22,14 @@
     }
   });
 
+  function escapeHtml(text) {
+    return $('<div></div>').text(text == null ? '' : text).html();
+  }
+
+  function escapeAttr(text) {
+    return escapeHtml(text).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   var network = new Lampa.Reguest();
   var preview_timer, preview_video;
   var SISI_SOURCE = 'sisi_lampac';
@@ -37,7 +45,7 @@
     return /vip.mp4/.test(element.video);
   }
 
-  { rch_websoket }
+  {rch_websoket}
 
   function modal(text) {
     var id = Lampa.Storage.get('sisi_unic_id', '').toLowerCase();
@@ -76,7 +84,7 @@
       return modal();
     }
 
-    if ({ historySave } && !element.history_uid && element.bookmark && Lampa.Storage.field('sisi_history')) {
+    if ({historySave} && !element.history_uid && element.bookmark && Lampa.Storage.field('sisi_history')) {
       network.timeout(REQUEST_TIMEOUT);
       network.silent(Api.account(Defined.localhost + '/history/add'), function(e) {}, function() {}, JSON.stringify(element), {
         headers: {
@@ -86,12 +94,12 @@
     }
 
     if (element.json) {
-      Lampa.Loading.start(function () {
+      Lampa.Loading.start(function() {
         network.clear();
         Lampa.Loading.stop();
       });
       Api.account(element.video + '&json=true');
-      Api.qualitys(element.video, function (data) {
+      Api.qualitys(element.video, function(data) {
         if (data.error) {
           Lampa.Noty.show(Lampa.Lang.translate('torrent_parser_nofiles'));
           Lampa.Loading.stop();
@@ -116,14 +124,14 @@
         Lampa.Player.play(video);
 
         if (recomends.length) {
-          recomends.forEach(function (a) {
-            a.title = Lampa.Utils.shortText(a.name, 50);
-            a.icon = '<img class="size-youtube" src="' + a.picture + '" />';
+          recomends.forEach(function(a) {
+            a.title = escapeHtml(Lampa.Utils.shortText(a.name, 50));
+            a.icon = '<img class="size-youtube" src="' + escapeAttr(a.picture) + '" />';
             a.template = 'selectbox_icon';
 
-            a.url = function (call) {
+            a.url = function(call) {
               if (a.json) {
-                Api.qualitys(a.video, function (data) {
+                Api.qualitys(a.video, function(data) {
                   a.quality = data.qualitys;
                   a.url = Api.account(qualityDefault(data.qualitys), true);
                   if (data.qualitys_proxy) a.url_reserve = Api.account(qualityDefault(data.qualitys_proxy), true);
@@ -140,10 +148,10 @@
           Lampa.Player.playlist([video]);
         }
 
-        Lampa.Player.callback(function () {
+        Lampa.Player.callback(function() {
           Lampa.Controller.toggle(controller_enabled);
         });
-      }, function () {
+      }, function() {
         Lampa.Noty.show(Lampa.Lang.translate('torrent_parser_nofiles'));
         Lampa.Loading.stop();
       });
@@ -162,14 +170,14 @@
       };
       Lampa.Player.play(video);
       Lampa.Player.playlist([video]);
-      Lampa.Player.callback(function () {
+      Lampa.Player.callback(function() {
         Lampa.Controller.toggle(controller_enabled);
       });
     }
   }
 
   function fixCards(json) {
-    json.forEach(function (m) {
+    json.forEach(function(m) {
       m.background_image = m.picture;
       m.poster = m.picture;
       m.img = m.picture;
@@ -222,7 +230,7 @@
         container.className = 'sisi-video-preview';
         container.append(video);
         target.find('.card__view').append(container);
-        video.src = element.preview; // 'https://thumb-v4.xhcdn.com/a/og0z25CtaTIZXgzkV7qJ8Q/023/463/094/526x298.44.t.webm'
+        video.src = element.preview;
         video.addEventListener('ended', function () {
           container.classList.add('hide');
         });
@@ -239,7 +247,7 @@
   }
 
   function fixList(list) {
-    list.forEach(function (a) {
+    list.forEach(function(a) {
       if (!a.quality && a.time) a.quality = a.time;
     });
     return list;
@@ -298,7 +306,7 @@
             page: 1
           });
         } else if (m.history) {
-          Api.history(card_data, function (status) {
+          Api.history(card_data, function(status) {
             Lampa.Noty.show('Успешно');
           });
           Lampa.Controller.toggle('content');
@@ -306,7 +314,7 @@
           Lampa.Controller.toggle('content');
           play(card_data);
         } else {
-          Api.bookmark(card_data, !card_data.bookmark.uid, function (status) {
+          Api.bookmark(card_data, !card_data.bookmark.uid, function(status) {
             Lampa.Noty.show('Успешно');
           });
           Lampa.Controller.toggle('content');
@@ -538,40 +546,40 @@
     var network = new Lampa.Reguest();
     network.timeout(REQUEST_TIMEOUT);
 
-    this.menu = function (success, error) {
+    this.menu = function(success, error) {
       if (menu$1) return success(menu$1);
-      DotNet.invokeMethodAsync("JinEnergy", 'sisi', '').then(function (data) {
+      DotNet.invokeMethodAsync("JinEnergy", 'sisi', '').then(function(data) {
         if (data) {
           menu$1 = data;
           success(menu$1);
         } else {
           error(data.msg);
         }
-      })["catch"](function () {
+      })["catch"](function() {
         console.log('Sisi', 'no load menu');
         error();
       });
     };
 
-    this.view = function (params, success, error) {
+    this.view = function(params, success, error) {
       var u = this.account(Lampa.Utils.addUrlComponent(params.url, 'pg=' + (params.page || 1)));
-      DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(function (json) {
+      DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(function(json) {
         if (json.list) {
           success(normalizeViewJson(json));
         } else {
           error();
         }
-      })["catch"](function () {
+      })["catch"](function() {
         console.log('Sisi', 'no load', u.path + '+' + u.query);
         error();
       });
     };
 
-    this.bookmark = function (element, add, call) {
+    this.bookmark = function(element, add, call) {
       call(true);
     };
 
-    this.account = function (u, join) {
+    this.account = function(u, join) {
       if (join) {
         if (Defined.use_api == 'lampac' && u.indexOf(Defined.localhost.replace('/sisi', '')) == -1) return u;
       }
@@ -602,30 +610,30 @@
       };
     };
 
-    this.playlist = function (add_url_query, oncomplite, error) {
+    this.playlist = function(add_url_query, oncomplite, error) {
       var load = function load() {
         var status = new Lampa.Status(menu$1.length);
 
-        status.onComplite = function (data) {
+        status.onComplite = function(data) {
           var items = [];
-          menu$1.forEach(function (m) {
+          menu$1.forEach(function(m) {
             if (data[m.playlist_url] && data[m.playlist_url].results.length) items.push(data[m.playlist_url]);
           });
           if (items.length) oncomplite(items);
           else error();
         };
 
-        menu$1.forEach(function (m, i) {
+        menu$1.forEach(function(m, i) {
           var separator = m.playlist_url.indexOf('?') !== -1 ? '&' : '?';
           var url_query = add_url_query.indexOf('?') !== -1 || add_url_query.indexOf('&') !== -1 ? add_url_query.substring(1) : add_url_query;
           var u = _this.account(m.playlist_url + separator + url_query);
 
           var b = false;
-          var w = setTimeout(function () {
+          var w = setTimeout(function() {
             b = true;
             status.error();
           }, 1000 * 8);
-          DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(function (json) {
+          DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(function(json) {
             clearTimeout(w);
             if (b) return;
 
@@ -638,7 +646,7 @@
             } else {
               status.error();
             }
-          })["catch"](function () {
+          })["catch"](function() {
             console.log('Sisi', 'no load', u.path + '+' + u.query);
             clearTimeout(w);
             status.error();
@@ -652,23 +660,23 @@
       }
     };
 
-    this.main = function (params, oncomplite, error) {
+    this.main = function(params, oncomplite, error) {
       this.playlist('', oncomplite, error);
     };
 
-    this.search = function (params, oncomplite, error) {
+    this.search = function(params, oncomplite, error) {
       this.playlist('?search=' + encodeURIComponent(params.query), oncomplite, error);
     };
 
-    this.qualitys = function (video_url, oncomplite, error) {
+    this.qualitys = function(video_url, oncomplite, error) {
       var u = this.account(video_url + '&json=true');
-      DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(oncomplite)["catch"](function (e) {
+      DotNet.invokeMethodAsync("JinEnergy", u.path, u.query).then(oncomplite)["catch"](function(e) {
         console.log('Sisi', 'no load', u.path + '+' + u.query);
         error();
       });
     };
 
-    this.clear = function () {
+    this.clear = function() {
       network.clear();
     };
   }
@@ -683,11 +691,11 @@
     var network = new Lampa.Reguest();
     network.timeout(REQUEST_TIMEOUT);
 
-    this.menu = function (success, error) {
+    this.menu = function(success, error) {
       if (menu) return success(menu);
       var url = this.account(Defined.localhost);
-      url += (url.indexOf('?') === -1 ? '?' : '&') + 'rchtype=' + ((window.rch_nws && window.rch_nws[hostkey] ? window.rch_nws[hostkey].type : window.rch && window.rch[hostkey] ? window.rch[hostkey].type : '') || '');
-      network.silent(url, function (data) {
+        url += (url.indexOf('?') === -1 ? '?' : '&') + 'rchtype=' + ((window.rch_nws && window.rch_nws[hostkey] ? window.rch_nws[hostkey].type : window.rch && window.rch[hostkey] ? window.rch[hostkey].type : '') || '');
+      network.silent(url, function(data) {
         if (data.channels) {
           menu = data.channels;
           success(menu);
@@ -697,20 +705,20 @@
       }, error);
     };
 
-    this.view = function (params, success, error, waiting_rch) {
+    this.view = function(params, success, error, waiting_rch) {
       var u = Lampa.Utils.addUrlComponent(params.url, 'pg=' + (params.page || 1));
-      network.silent(this.account(u), function (json) {
+      network.silent(this.account(u), function(json) {
         if (json.rch) {
-          if (waiting_rch) {
+          if (waiting_rch){
             error();
             return;
           }
-          rchRun(json, function () {
+          rchRun(json, function() {
             _this.view(params, success, error, true);
           });
         } else if (json.accsdb) {
           error();
-          Lampa.Noty.show(json.denymsg || json.msg, { style: 'error', time: 8000 });
+          Lampa.Noty.show(json.denymsg || json.msg, {style: 'error', time: 8000});
         } else if (json.list) {
           success(normalizeViewJson(json));
         } else {
@@ -719,11 +727,11 @@
       }, error);
     };
 
-    this.bookmark = function (element, add, call) {
+    this.bookmark = function(element, add, call) {
       var u = Defined.localhost + '/bookmark/' + (add ? 'add' : 'remove?id=' + element.bookmark.uid);
-      network.silent(this.account(u), function (e) {
+      network.silent(this.account(u), function(e) {
         call(true);
-      }, function () {
+      }, function() {
         call(false);
       }, JSON.stringify(element), {
         headers: {
@@ -732,16 +740,16 @@
       });
     };
 
-    this.history = function (element, call) {
+    this.history = function(element, call) {
       var u = Defined.localhost + '/history/remove?id=' + element.history_uid;
-      network.silent(this.account(u), function (e) {
+      network.silent(this.account(u), function(e) {
         call(true);
-      }, function () {
+      }, function() {
         call(false);
       });
     };
 
-    this.account = function (u) {
+    this.account = function(u) {
       u = u.replace(/^[\?&]+/, '');
       u = u.replace(/[\?&]+$/, '');
 
@@ -781,30 +789,30 @@
       return u;
     };
 
-    this.playlist = function (add_url_query, oncomplite, error) {
+    this.playlist = function(add_url_query, oncomplite, error) {
       var load = function load() {
         var status = new Lampa.Status(menu.length);
 
-        status.onComplite = function (data) {
+        status.onComplite = function(data) {
           var items = [];
-          menu.forEach(function (m) {
+          menu.forEach(function(m) {
             if (data[m.playlist_url] && data[m.playlist_url].results.length) items.push(data[m.playlist_url]);
           });
           if (items.length) oncomplite(items);
           else error();
         };
 
-        menu.forEach(function (m) {
+        menu.forEach(function(m) {
           function loadThis() {
             var separator = m.playlist_url.indexOf('?') !== -1 ? '&' : '?';
-            network.silent(_this.account(m.playlist_url.replace(/[\?&]+$/, '') + separator + add_url_query.replace(/^[\?&]+/, '')), function (json) {
+            network.silent(_this.account(m.playlist_url.replace(/[\?&]+$/, '') + separator + add_url_query.replace(/^[\?&]+/, '')), function(json) {
               if (json.rch) {
-                rchRun(json, function () {
+                rchRun(json, function() {
                   loadThis();
                 });
               } else if (json.accsdb) {
                 status.error();
-                Lampa.Noty.show(json.denymsg || json.msg, { style: 'error', time: 8000 });
+                Lampa.Noty.show(json.denymsg || json.msg, {style: 'error', time: 8000});
               } else if (json.list) {
                 json.title = Utils.sourceTitle(m.title);
                 json.results = Utils.fixList(json.list);
@@ -827,32 +835,32 @@
       }
     };
 
-    this.main = function (params, oncomplite, error) {
+    this.main = function(params, oncomplite, error) {
       this.playlist('', oncomplite, error);
     };
 
-    this.search = function (params, oncomplite, error) {
+    this.search = function(params, oncomplite, error) {
       this.playlist('?search=' + encodeURIComponent(params.query), oncomplite, error);
     };
 
-    this.qualitys = function (video_url, oncomplite, error, waiting_rch) {
-      network.silent(this.account(video_url + '&json=true'), function (json) {
+    this.qualitys = function(video_url, oncomplite, error, waiting_rch) {
+      network.silent(this.account(video_url + '&json=true'), function(json) {
         if (json.rch) {
           if (waiting_rch) {
             error();
             return;
           }
-          rchRun(json, function () {
+          rchRun(json, function() {
             _this.qualitys(video_url, oncomplite, error, true);
           });
         } else if (json.accsdb) {
           error();
-          Lampa.Noty.show(json.denymsg || json.msg, { style: 'error', time: 8000 });
+          Lampa.Noty.show(json.denymsg || json.msg, {style: 'error', time: 8000});
         } else oncomplite(json);
       }, error);
     };
 
-    this.clear = function () {
+    this.clear = function() {
       network.clear();
     };
   }
@@ -864,47 +872,6 @@
   function Sisi(object) {
     var comp = Lampa.Maker.make('Main', object);
 
-<<<<<<< HEAD
-    comp.create = function () {
-      this.activity.loader(true);
-      Api.main(object, this.build.bind(this), this.empty.bind(this));
-      return this.render();
-    };
-
-    comp.empty = function (er) {
-      var _this = this;
-
-      var empty = new Lampa.Empty({
-        descr: typeof er == 'string' ? er : Lampa.Lang.translate('empty_text_two')
-      });
-      Lampa.Activity.all().forEach(function (active) {
-        if (_this.activity == active.activity) active.activity.render().find('.activity__body > div')[0].appendChild(empty.render(true));
-      });
-      this.start = empty.start.bind(empty);
-      this.activity.loader(false);
-      this.activity.toggle();
-    };
-
-    comp.onMore = function (data) {
-      Lampa.Activity.push({
-        url: data.url,
-        title: data.title,
-        component: 'sisi_view_' + Defined.use_api,
-        page: 2
-      });
-    };
-
-    comp.onAppend = function (line, element) {
-      line.onAppend = function (card) {
-        var origFocus = card.onFocus;
-
-        card.onFocus = function (target, card_data) {
-          origFocus(target, card_data);
-          Utils.preview(target, card_data);
-        };
-      };
-    };
-=======
     comp.use({
       onCreate: function () {
         Api.main(
@@ -933,7 +900,6 @@
       onStop: suspendSisiActivity,
       onDestroy: suspendSisiActivity
     });
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
 
     return comp;
   }
@@ -946,24 +912,6 @@
       module.toggle(Lampa.Maker.module('Category').MASK.base, 'Pagination');
     });
 
-<<<<<<< HEAD
-    comp.create = function () {
-      var _this = this;
-
-      this.activity.loader(true);
-      Api.view(object, function (data) {
-        menu = data.menu;
-
-        if (menu) {
-          menu.forEach(function (m) {
-            var spl = m.title.split(':');
-            m.title = spl[0].trim();
-            if (spl[1]) m.subtitle = Lampa.Utils.capitalizeFirstLetter(spl[1].trim().replace(/all/i, 'Любой'));
-
-            if (m.submenu) {
-              m.submenu.forEach(function (s) {
-                s.title = Lampa.Utils.capitalizeFirstLetter(s.title.trim().replace(/all/i, 'Любой'));
-=======
     comp.filter = function () {
       sisiViewFilter(menu, object);
     };
@@ -980,7 +928,6 @@
             if (!data.results.length && object.url.indexOf('/bookmarks') !== -1) {
               Lampa.Noty.show('Удерживайте ОК на видео для добавления в закладки.', {
                 time: 10000
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
               });
             }
           }.bind(this),
@@ -1000,138 +947,12 @@
       onDestroy: suspendSisiActivity
     });
 
-<<<<<<< HEAD
-        _this.build(data);
-
-        comp.render().find('.category-full').addClass('mapping--grid cols--3');
-
-        if (!data.results.length && object.url.indexOf('/bookmarks')) {
-          Lampa.Noty.show('Удерживайте ОК на видео для добавления в закладки.', {
-            time: 10000
-          });
-        }
-      }, this.empty.bind(this));
-    };
-
-    comp.nextPageReuest = function (object, resolve, reject) {
-      Api.view(object, resolve.bind(this), reject.bind(this));
-    };
-
-    comp.cardRender = function (object, element, card) {
-      card.onMenu = function (target, card_data) {
-        return Utils.menu(target, card_data);
-      };
-
-      card.onEnter = function () {
-        Utils.hidePreview();
-        Utils.play(element);
-      };
-
-      var origFocus = card.onFocus;
-
-      card.onFocus = function (target, card_data) {
-        origFocus(target, card_data);
-        Utils.preview(target, element);
-      };
-    };
-
-    comp.filter = function () {
-      if (menu) {
-        var items = menu.filter(function (m) {
-          return !m.search_on;
-        });
-        var search = menu.find(function (m) {
-          return m.search_on;
-        });
-        if (!search) search = object.search_start;
-        if (!items.length && !search) return;
-
-        if (search) {
-          Lampa.Arrays.insert(items, 0, {
-            title: 'Найти',
-            onSelect: function onSelect() {
-              $('body').addClass('ambience--enable')
-              Lampa.Input.edit({
-                title: 'Поиск',
-                value: '',
-                free: true,
-                nosave: true
-              }, function (value) {
-                $('body').removeClass('ambience--enable')
-                Lampa.Controller.toggle('content');
-
-                if (value) {
-                  var separator = search.playlist_url.indexOf('?') !== -1 ? '&' : '?';
-                  Lampa.Activity.push({
-                    url: search.playlist_url + separator + 'search=' + encodeURIComponent(value),
-                    title: 'Поиск - ' + value,
-                    component: 'sisi_view_' + Defined.use_api,
-                    search_start: search,
-                    page: 1
-                  });
-                }
-              });
-            }
-          });
-        }
-
-        Lampa.Select.show({
-          title: 'Фильтр',
-          items: items,
-          onBack: function onBack() {
-            Lampa.Controller.toggle('content');
-          },
-          onSelect: function onSelect(a) {
-            menu.forEach(function (m) {
-              m.selected = m == a ? true : false;
-            });
-
-            if (a.submenu) {
-              Lampa.Select.show({
-                title: a.title,
-                items: a.submenu,
-                onBack: function onBack() {
-                  comp.filter();
-                },
-                onSelect: function onSelect(b) {
-                  Lampa.Activity.push({
-                    title: object.title,
-                    url: b.playlist_url,
-                    component: 'sisi_view_' + Defined.use_api,
-                    page: 1
-                  });
-                }
-              });
-            } else {
-              comp.filter();
-            }
-          }
-        });
-      }
-    };
-
-    comp.onRight = comp.filter.bind(comp);
-=======
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
     return comp;
   }
 
   var Search = {
     title: 'Клубничка',
     search: function search(params, oncomplite) {
-<<<<<<< HEAD
-      network.silent('{localhost}/rch/check/connected', function (json) {
-        if (json.rch) {
-          rchRun(json, function () {
-            Api.search(params, oncomplite);
-          });
-        } else {
-          Api.search(params, oncomplite);
-        }
-      }, function () {
-        oncomplite([]);
-      });
-=======
       network.timeout(REQUEST_TIMEOUT);
       network.silent(
         '{localhost}/rch/check/connected',
@@ -1152,21 +973,13 @@
           oncomplite([]);
         }
       );
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
     },
     onCancel: function onCancel() {
       Api.clear();
     },
     params: {
       lazy: true,
-<<<<<<< HEAD
-      align_left: true,
-      card_events: {
-        onMenu: function onMenu() { }
-      }
-=======
       align_left: true
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
     },
     onMore: function onMore(params, close) {
       close();
@@ -1180,14 +993,6 @@
     },
     onSelect: function onSelect(params, close) {
       Utils.play(params.element);
-<<<<<<< HEAD
-    },
-    onAppend: function onAppend(card) {
-      card.render().addClass('card--collection');
-    }
-  };
-
-=======
     }
   };
 
@@ -1295,7 +1100,6 @@
     $('body').append(sisiCssHtml());
   }
 
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
 
   function startPlugin() {
     injectSisiAssets();
@@ -1309,27 +1113,12 @@
 
     Lampa.Component.add('sisi_' + Defined.use_api, Sisi);
     Lampa.Component.add('sisi_view_' + Defined.use_api, View);
-<<<<<<< HEAD
-    //addSourceSearch();
-=======
     // addSourceSearch();
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
     Lampa.Search.addSource(Search);
 
     function addFilter() {
       var activi;
       var timer;
-<<<<<<< HEAD
-      var button = $("<div class=\"head__action head__settings selector\">\n            <svg height=\"36\" viewBox=\"0 0 38 36\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n                <rect x=\"1.5\" y=\"1.5\" width=\"35\" height=\"33\" rx=\"1.5\" stroke=\"currentColor\" stroke-width=\"3\"></rect>\n                <rect x=\"7\" y=\"8\" width=\"24\" height=\"3\" rx=\"1.5\" fill=\"currentColor\"></rect>\n                <rect x=\"7\" y=\"16\" width=\"24\" height=\"3\" rx=\"1.5\" fill=\"currentColor\"></rect>\n                <rect x=\"7\" y=\"25\" width=\"24\" height=\"3\" rx=\"1.5\" fill=\"currentColor\"></rect>\n                <circle cx=\"13.5\" cy=\"17.5\" r=\"3.5\" fill=\"currentColor\"></circle>\n                <circle cx=\"23.5\" cy=\"26.5\" r=\"3.5\" fill=\"currentColor\"></circle>\n                <circle cx=\"21.5\" cy=\"9.5\" r=\"3.5\" fill=\"currentColor\"></circle>\n            </svg>\n        </div>");
-      button.hide().on('hover:enter', function () {
-        if (activi) {
-          if (Lampa.Manifest.app_digital >= 300) activi.activity.component.filter();
-          else activi.activity.component().filter();
-        }
-      });
-      $('.head .open--search').after(button);
-      Lampa.Listener.follow('activity', function (e) {
-=======
       var button;
 
       function openFilter() {
@@ -1344,10 +1133,9 @@
       button.hide();
 
       Lampa.Listener.follow('activity', function(e) {
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
         if (e.type == 'start') activi = e.object;
         clearTimeout(timer);
-        timer = setTimeout(function () {
+        timer = setTimeout(function() {
           if (activi) {
             if (activi.component !== 'sisi_view_' + Defined.use_api) {
               button.hide();
@@ -1383,7 +1171,7 @@
           name: 'Отображать в меню',
           description: 'Показывать раздел Клубничка в главном меню'
         },
-        onRender: function onRender(item) { }
+        onRender: function onRender(item) {}
       });
       Lampa.SettingsApi.addParam({
         component: 'sisi',
@@ -1397,7 +1185,7 @@
           name: 'Предпросмотр',
           description: 'Показывать предпросмотр при наведение на карточку'
         },
-        onRender: function onRender(item) { }
+        onRender: function onRender(item) {}
       });
       Lampa.SettingsApi.addParam({
         component: 'sisi',
@@ -1411,7 +1199,7 @@
           name: 'История',
           description: 'Сохранять историю просмотров'
         },
-        onRender: function onRender(item) { }
+        onRender: function onRender(item) {}
       });
     }
 
@@ -1441,65 +1229,41 @@
       });
     }
 
-
     function add() {
-<<<<<<< HEAD
       if (Lampa.Storage.field('sisi_show_in_menu') === false) return;
       if (getMenuButton().length) return;
 
-      var button = $("<li class=\"menu__item selector\" data-action=\"sisi\">\n            <div class=\"menu__ico\">\n                <svg width=\"200\" height=\"243\" viewBox=\"0 0 200 243\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M187.714 130.727C206.862 90.1515 158.991 64.2019 100.983 64.2019C42.9759 64.2019 -4.33044 91.5669 10.875 130.727C26.0805 169.888 63.2501 235.469 100.983 234.997C138.716 234.526 168.566 171.303 187.714 130.727Z\" stroke=\"currentColor\" stroke-width=\"15\"/><path d=\"M102.11 62.3146C109.995 39.6677 127.46 28.816 169.692 24.0979C172.514 56.1811 135.338 64.2018 102.11 62.3146Z\" stroke=\"currentColor\" stroke-width=\"15\"/><path d=\"M90.8467 62.7863C90.2285 34.5178 66.0667 25.0419 31.7127 33.063C28.8904 65.1461 68.8826 62.7863 90.8467 62.7863Z\" stroke=\"currentColor\" stroke-width=\"15\"/><path d=\"M100.421 58.5402C115.627 39.6677 127.447 13.7181 85.2149 9C82.3926 41.0832 83.5258 35.4214 100.421 58.5402Z\" stroke=\"currentColor\" stroke-width=\"15\"/><rect x=\"39.0341\" y=\"98.644\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/><rect x=\"90.8467\" y=\"92.0388\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/><rect x=\"140.407\" y=\"98.644\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/><rect x=\"116.753\" y=\"139.22\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/><rect x=\"64.9404\" y=\"139.22\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/><rect x=\"93.0994\" y=\"176.021\" width=\"19.1481\" height=\"30.1959\" rx=\"9.57407\" fill=\"currentColor\"/></svg>\n            </div>\n            <div class=\"menu__text\">" + Lampa.Lang.translate('lampac_sisiname') + "</div>\n        </li>");
-
-      if (Defined.use_api == 'pwa') {
-        var pw = $('<div>p</div>');
-        pw.css({
-          position: 'absolute',
-          right: '-0.3em',
-          bottom: '-0.5em',
-          backgroundColor: '#fff',
-          color: '#000',
-          padding: '0.2em 0.4em',
-          fontSize: '0.6em',
-          borderRadius: '0.5em',
-          fontWeight: 900,
-          textTransform: 'uppercase'
-        });
-=======
       var button = $(sisiMenuItemHtml(Lampa.Lang.translate('lampac_sisiname')));
 
       if (Defined.use_api == 'pwa') {
         var pw = $('<div class="sisi-menu-pwa-badge">p</div>');
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
         button.find('.menu__ico').css('position', 'relative').append(pw);
       }
 
-      button.on('hover:enter', function () {
+      button.on('hover:enter', function() {
         // Проверка и создание Lampa.ParentalControl, если не существует
         if (!Lampa.ParentalControl) {
-          Lampa.ParentalControl = {
-            query: function (success, error) {
-              // По умолчанию всегда разрешает доступ
-              if (typeof success === 'function') success();
+            Lampa.ParentalControl = {
+            query: function(success, error) {
+                // По умолчанию всегда разрешает доступ
+                if (typeof success === 'function') success();
             }
-          };
+            };
         }
-        Lampa.ParentalControl.query(function () {
-          Api.menu(function (data) {
+        Lampa.ParentalControl.query(function() {
+          Api.menu(function(data) {
             // let items = [{
             //     title: 'Все'
             // }]
             var items = [];
 
-<<<<<<< HEAD
-            if ({ push_all } && (Defined.use_api !== 'pwa' || Lampa.Platform.is('android'))) {
-=======
             if ({push_all} && (Defined.use_api !== 'pwa' || Lampa.Platform.is('android'))) {
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
               items.push({
                 title: 'Все'
               });
             }
 
-            data.forEach(function (a) {
+            data.forEach(function(a) {
               a.title = Utils.sourceTitle(a.title);
             });
             items = items.concat(data);
@@ -1528,50 +1292,6 @@
               }
             });
           }, function (e) {
-<<<<<<< HEAD
-            if (typeof e == 'string') modal(e)
-          });
-        }, function () { });
-      });
-      $('.menu .menu__list').eq(0).append(button);
-
-    }
-
-    function init() {
-      if (window.lampa_settings.sisi_app) {
-        Api.menu(function (data) {
-          data.forEach(function (a) {
-            a.title = Utils.sourceTitle(a.title);
-
-            Lampa.Menu.addButton('<img src="./img/icons/settings/more.svg">', a.title, function () {
-              if (a.playlist_url) {
-                Lampa.Activity.push({
-                  url: a.playlist_url,
-                  title: a.title,
-                  component: 'sisi_view_' + Defined.use_api,
-                  page: 1
-                });
-              } else {
-                Lampa.Activity.push({
-                  url: '',
-                  title: Lampa.Lang.translate('lampac_sisiname'),
-                  component: 'sisi_' + Defined.use_api,
-                  page: 1
-                });
-              }
-            })
-          });
-        })
-      }
-      else {
-        add()
-      }
-
-      addFilter();
-      addSettings();
-      watchMenuSetting();
-    }
-=======
             if (typeof e == 'string') modal(e);
           });
         }, function () {});
@@ -1610,12 +1330,12 @@
 
       addFilter();
       addSettings();
+      watchMenuSetting();
     }
->>>>>>> 2d72992db2a6b7c59c5de9ae5e338a9aac07e665
 
     if (window.appready) init();
     else {
-      Lampa.Listener.follow('app', function (e) {
+      Lampa.Listener.follow('app', function(e) {
         if (e.type == 'ready') init();
       });
     }

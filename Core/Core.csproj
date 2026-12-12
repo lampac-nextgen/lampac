@@ -23,6 +23,7 @@
   <ItemGroup>
     <Compile Remove="cache\**" />
     <Compile Remove="database\**" />
+    <Compile Remove="tests\**" />
     <Content Remove="cache\**" />
     <Content Remove="database\**" />
     <Content Remove="$(NuGetPackageRoot)microsoft.playwright/**" />
@@ -70,7 +71,9 @@
       Exclude="..\Modules\**\bin\**;..\Modules\**\obj\**;..\Modules\**\Properties\**"
       CopyToPublishDirectory="Always" Visible="false"
       TargetPath="module\%(RecursiveDir)%(Filename)%(Extension)" />
-    <None Include="..\Modules\GStreamer\gst-libs\win-x86_64\bin\**\*" CopyToPublishDirectory="Always" Visible="false" TargetPath="module\GStreamer\gst-libs\win-x86_64\bin\%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="..\Modules\GStreamer\gst-libs\win-x86_64\bin\**\*"
+      CopyToPublishDirectory="Always" Visible="false"
+      TargetPath="module\GStreamer\gst-libs\win-x86_64\bin\%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="..\TestModules\**\*"
       Exclude="..\TestModules\**\bin\**;..\TestModules\**\obj\**;..\TestModules\**\Properties\**"
       CopyToPublishDirectory="Always" Visible="false"
@@ -88,6 +91,75 @@
       CopyToPublishDirectory="Always" Visible="false"
       TargetPath="%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
+
+  <!--
+    Ops fields for GET /version?type=build. Version strings are stamped by
+    Directory.Build.targets; this target only adds the metadata ApiController reads.
+    With no .git (Docker), dirty stays empty and the endpoint returns null.
+  -->
+  <Target Name="AddBuildInfoMetadata" DependsOnTargets="GitVersion"
+    BeforeTargets="GetAssemblyAttributes">
+    <PropertyGroup>
+      <!-- 0000000 is GitInfo's placeholder when rev-parse fails. -->
+      <_LampacSha>$(GitSha.Trim())</_LampacSha>
+      <_LampacHasGit
+        Condition="'$(_LampacSha.Trim())' != '' and '$(_LampacSha.Trim())' != '0000000'">true</_LampacHasGit>
+      <!-- -p:BuildRef, else GITHUB_REF, else the local branch. -->
+      <BuildRef Condition="'$(BuildRef)' == ''">$(GITHUB_REF)</BuildRef>
+      <BuildRef
+        Condition="'$(BuildRef.Trim())' == '' and '$(_LampacHasGit.Trim())' == 'true' and '$(GitBranch.Trim())' != '' and '$(GitBranch.Trim())' != 'HEAD'">
+        refs/heads/$(GitBranch)</BuildRef>
+      <!-- Actions URL, else the git remote, else Source Link's PrivateRepositoryUrl. -->
+      <BuildRepository Condition="'$(BuildRepository)' == '' and '$(GITHUB_REPOSITORY)' != ''">
+        $(GITHUB_SERVER_URL)/$(GITHUB_REPOSITORY)</BuildRepository>
+      <BuildRepository
+        Condition="'$(BuildRepository.Trim())' == '' and '$(_LampacHasGit.Trim())' == 'true' and '$(GitRepositoryUrl)' != ''">
+        $(GitRepositoryUrl)</BuildRepository>
+      <BuildRepository Condition="'$(BuildRepository.Trim())' == ''">$(PrivateRepositoryUrl)</BuildRepository>
+      <BuildRunUrl Condition="'$(GITHUB_RUN_ID)' != ''">
+        $(GITHUB_SERVER_URL)/$(GITHUB_REPOSITORY)/actions/runs/$(GITHUB_RUN_ID)</BuildRunUrl>
+      <!-- GitIsDirty is 0 when the worktree is clean and 1 when it is not. -->
+      <BuildDirty Condition="'$(_LampacHasGit.Trim())' == 'true' and '$(GitIsDirty)' == '0'">false</BuildDirty>
+      <BuildDirty Condition="'$(_LampacHasGit.Trim())' == 'true' and '$(GitIsDirty)' == '1'">true</BuildDirty>
+      <BuildDate>$([System.DateTime]::UtcNow.ToString('o'))</BuildDate>
+      <BuildOs>$([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)</BuildOs>
+      <BuildArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</BuildArch>
+    </PropertyGroup>
+    <!-- CreateProperty drops the newline an XML reformat leaves on the element body. -->
+    <CreateProperty Value="$(BuildRef.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildRef" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildRepository.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildRepository" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildRunUrl.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildRunUrl" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildDirty.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildDirty" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildDate.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildDate" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildOs.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildOs" />
+    </CreateProperty>
+    <CreateProperty Value="$(BuildArch.Trim())">
+      <Output TaskParameter="Value" PropertyName="BuildArch" />
+    </CreateProperty>
+    <ItemGroup>
+      <AssemblyMetadata Include="BuildDirty" Value="$(BuildDirty)" />
+      <AssemblyMetadata Include="BuildRef" Value="$(BuildRef)" />
+      <AssemblyMetadata Include="BuildRepository" Value="$(BuildRepository)" />
+      <AssemblyMetadata Include="BuildRunUrl" Value="$(BuildRunUrl)" />
+      <!-- Compile time, not the commit time, so a rebuild of the same commit still changes. -->
+      <AssemblyMetadata Include="BuildDate" Value="$(BuildDate)" />
+      <AssemblyMetadata Include="BuildConfiguration" Value="$(Configuration)" />
+      <AssemblyMetadata Include="BuildSdk" Value="$(NETCoreSdkVersion)" />
+      <AssemblyMetadata Include="BuildOs" Value="$(BuildOs)" />
+      <AssemblyMetadata Include="BuildArch" Value="$(BuildArch)" />
+    </ItemGroup>
+  </Target>
 
   <!-- Targets -->
   <Target Name="LayoutManagedReferencesInRuntimeFolder" AfterTargets="Publish"

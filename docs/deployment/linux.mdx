@@ -1,8 +1,8 @@
 ---
 title: "Установка Lampac на Linux: systemd и автообновление"
 sidebarTitle: "Linux"
-description: "Установите Lampac NextGen на Debian/Ubuntu через install.sh. Systemd-сервис, .NET 10 runtime и поддержка amd64/arm64."
-keywords: ["Lampac Linux", "systemd", "install.sh", "Debian", "Ubuntu"]
+description: "Установите Lampac NextGen на Debian/Ubuntu через install.sh или Ansible. Systemd-сервис, .NET 10 runtime и поддержка amd64/arm64."
+keywords: ["Lampac Linux", "systemd", "install.sh", "Ansible", "Debian", "Ubuntu"]
 ---
 
 На Linux Lampac NextGen устанавливается одним скриптом `install.sh`. Скрипт загружает .NET 10 runtime, создает системного пользователя `lampac`, распаковывает последний релиз и регистрирует systemd-сервис. Поддерживаются Debian и Ubuntu на архитектурах amd64 и arm64.
@@ -113,6 +113,7 @@ journalctl -u lampac -f
 | `users.json`, `passwd`, `current.conf`, `database/` | Пользовательские данные |
 | `wwwroot/` | Пользовательская статика и кеш Lampa UI |
 | `plugins/override/` | Переопределения плагинов |
+| `module/NextHUB/override/`, `module/Catalog/override/` | Переопределения сайтов NextHUB и Catalog |
 | `notifications_date.txt` | Состояние уведомлений |
 | `excludes.conf` | Файл дополнительных исключений |
 | `version.txt` | Файл хранения установленной версии |
@@ -126,4 +127,39 @@ journalctl -u lampac -f
 my_custom_folder/
 config/local.conf
 *.custom
+```
+
+## Установка через Ansible
+
+Плейбук в `ansible/` делает то же, что `install.sh`: пакеты, Google Chrome, ASP.NET Core 10, пользователь `lampac`, релиз с GitHub и systemd. Скопируйте `ansible/inventory/hosts.yml.example` и укажите свой хост. Повторный запуск не скачивает архив, если `version.txt` уже совпадает с нужным тегом. `-e lampac_force=true` синхронизирует ту же версию ещё раз. Исключения `rsync` те же, включая `excludes.conf`.
+
+<CodeGroup>
+
+```bash Установка
+ansible-playbook -i ansible/inventory/hosts.yml ansible/site.yml
+```
+
+```bash Конкретный тег
+ansible-playbook -i ansible/inventory/hosts.yml ansible/site.yml -e lampac_version=v1.2.3
+```
+
+```bash Пред-релиз
+ansible-playbook -i ansible/inventory/hosts.yml ansible/site.yml -e lampac_prerelease=true
+```
+
+```bash Удаление
+ansible-playbook -i ansible/inventory/hosts.yml ansible/site.yml -e lampac_state=absent -e lampac_confirm_remove=true
+```
+
+</CodeGroup>
+
+`lampac_init_conf` записывается в `init.conf` при каждом запуске. Значения по умолчанию совпадают с `config/example.init.conf`, а `listen.port` берётся из `lampac_port`. `lampac_init_conf: {}` оставляет файл на хосте без изменений. Чтобы записать `init.yaml`, задайте `lampac_init_conf: {}` и mapping в `lampac_init_yaml`. Оба сразу задавать нельзя: Lampac читает тот файл, что новее. `passwd`, `users.json` и `excludes.conf` записываются только когда переменная не пустая.
+
+```yaml
+lampac_passwd: "set-this"
+lampac_users:
+  - id: "user@example.com"
+    group: 1
+lampac_excludes:
+  - "my_custom_folder/"
 ```

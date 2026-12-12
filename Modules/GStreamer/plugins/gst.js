@@ -30,7 +30,7 @@
 
         if (
             /\/dlna\/stream(?:\?|$)/i.test(url) &&
-            /[?&]path=[^&#]*\.mkv(?:[&#]|$)/i.test(url)
+            /[?&]path=[^&#]*\.(?:mkv|avi)(?:[&#]|$)/i.test(url)
         ) {
             return true;
         }
@@ -97,6 +97,8 @@
                 // Lampa определяет позицию в плейлисте по url, а затем по episode/season,
                 // без этих полей позиция всегда сбрасывается на первый элемент
                 var item = Object.assign({}, p);
+                // HLS entries use the regular player, just like the first converted item.
+                delete item.torrent_hash;
                 item.url_orig = p.url;
                 // У ссылки на файл торрента TorrServer-хвост &preload / &stat / &m3u
                 // (настройка torrserver_preload). Ядро Lampa подменяет его на &play
@@ -126,12 +128,12 @@
             setTimeout(() => {
                 Lampa.Player.close();
 
-                Lampa.Loading.start(function () { }, 'Получение списка аудио дорожек...');
+                Lampa.Loading.start(function () { }, 'Получение списка аудиодорожек...');
 
                 var src = e.data.url.replace(/&(preload|stat|m3u)/g, '&play');
 
                 var network = new Lampa.Reguest();
-                network.timeout = 40000;
+                network.timeout(40000);
 
                 network.native(account('{localhost}/gst/add?linkencode=' + encodeURIComponent(Lampa.Base64.encode(src))), function (response) {
                     Lampa.Loading.stop();
@@ -217,7 +219,7 @@
     function handlePlayerDestroy() {
         if (taskId != null) {
             var network = new Lampa.Reguest();
-            network.timeout = 5000;
+            network.timeout(5000);
             network.native('{localhost}/gst/remove?id=' + taskId, function (response) { }, function (error) { });
             taskId = null;
         }

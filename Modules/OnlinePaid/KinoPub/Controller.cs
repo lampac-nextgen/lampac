@@ -54,10 +54,10 @@ public class KinoPubController : BaseOnlineController<ModuleConf>
                 return ContentTo($"нет доступа к {init.host}");
 
             string html = "1. Откройте <a href='https://kino.pub/device'>https://kino.pub/device</a> <br>";
-            html += $"2. Введите код активации <b>{token_request.Value<string>("user_code")}</b><br>";
+            html += $"2. Введите код активации <b>{System.Web.HttpUtility.HtmlEncode(token_request.Value<string>("user_code"))}</b><br>";
             html += $"3. Когда на сайте kino.pub появится \"Ожидание устройства\", нажмите кнопку \"Проверить активацию\" которая ниже</b>";
 
-            html += $"<br><br><a href='/lite/kinopubpro?code={token_request.Value<string>("code")}&name={name}'><button>Проверить активацию</button></a>";
+            html += $"<br><br><a href='/lite/kinopubpro?code={System.Web.HttpUtility.UrlEncode(token_request.Value<string>("code"))}&name={System.Web.HttpUtility.UrlEncode(name)}'><button>Проверить активацию</button></a>";
 
             return ContentTo(html);
         }
@@ -81,7 +81,7 @@ public class KinoPubController : BaseOnlineController<ModuleConf>
 
     [HttpGet, Staticache(manually: true)]
     [Route("lite/kinopub")]
-    async public Task<ActionResult> Index(string imdb_id, long kinopoisk_id, string title, string original_title, short year, byte clarification, int postid, short s = -1, int t = -1, string codec = null, bool rjson = false, bool similar = false, string source = null, string id = null)
+    async public Task<ActionResult> Index(string imdb_id, long kinopoisk_id, string title, string original_title, short year, byte clarification, int postid, short s = -1, int t = -1, string codec = null, string lang = null, bool rjson = false, bool similar = false, string source = null, string id = null)
     {
         if (await IsRequestBlocked(rch: true))
             return badInitMsg;
@@ -138,7 +138,7 @@ public class KinoPubController : BaseOnlineController<ModuleConf>
             goto rhubFallback;
 
         return ContentTpl(cache,
-            () => oninvk.Tpl(cache.Value, init.filetype, title, original_title, postid, s, t, codec, vast: init.vast, rjson: rjson)
+            () => oninvk.Tpl(cache.Value, init.filetype, title, original_title, postid, s, t, codec, lang, vast: init.vast, rjson: rjson)
         );
     }
 

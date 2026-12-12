@@ -581,6 +581,64 @@ install_google_chrome() {
   ln -sf /usr/bin/google-chrome-stable /usr/bin/chromium
 }
 
+# Устанавливает отсутствующие и обновляет устаревшие пакеты из заданного списка.
+#
+# Аргументы:
+#   Все аргументы функции рассматриваются как имена пакетов.
+#
+# Пример использования:
+#   manage_packages curl wget git docker-ce nginx
+manage_packages() {
+# Проверяем, передан ли хотя бы один пакет
+  if [ "$#" -eq 0 ]; then
+    log_err "Package list is empty."
+    return 1
+  fi
+
+  local packages=("$@")
+  local packages_to_install=()
+  local packages_to_upgrade=()
+
+  # Создаем временный файл для хранения списка upgradable-пакетов
+  local upgradable_list=$(mktemp)
+  # Получаем список пакетов, которые можно обновить.
+  # sed отсекает заголовок и предупреждения.
+  apt list --upgradable 2>/dev/null | sed '/^Listing/d' > "$upgradable_list"
+
+  # Проходим по каждому пакету из аргументов
+  for pkg in "${packages[@]}"; do
+    # Проверяем, установлен ли пакет
+    if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+      # Пакет установлен. Проверим, есть ли он в списке на обновление.
+      if [ -s "$upgradable_list" ] && grep -E "^$pkg/" "$upgradable_list" &>/dev/null; then
+        packages_to_upgrade+=("$pkg")
+      fi
+    else
+    # Пакет не установлен.
+      packages_to_install+=("$pkg")
+    fi
+  done
+
+  # Удаляем временный файл
+  rm -f "$upgradable_list"
+
+  # Выполняем установку и/или обновление, если это необходимо.
+  # Этот блок выполняется, если хотя бы один из массивов (установки или обновления) не пуст.
+  if [ "${#packages_to_install[@]}" -eq 0 ] && [ "${#packages_to_upgrade[@]}" -eq 0 ]; then
+    log_skip "System packages already installed/upgdraded — skipping"
+    return 0
+  else
+    if [ "${#packages_to_install[@]}" -gt 0 ]; then
+      run_quiet "Installing system packages (curl, jq, fonts, GStreamer, ICU, ImageMagick, unzip, rsync)" \
+        env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages_to_install[@]}"
+    fi
+    if [ "${#packages_to_upgrade[@]}" -gt 0 ]; then
+      run_quiet "Updating system packages (curl, jq, fonts, GStreamer, ICU, ImageMagick, unzip, rsync)" \
+        env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade "${packages_to_upgrade[@]}"
+    fi
+  fi
+}
+
 install_os_packages() {
   run_quiet "Updating package lists" \
     apt-get update
@@ -588,14 +646,13 @@ install_os_packages() {
   local icu_pkg
   icu_pkg="$(pick_libicu_package)"
 
-  run_quiet "Installing system packages (curl, jq, fonts, GStreamer, ICU, ImageMagick, unzip, rsync)" \
-    env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl jq fontconfig \
-      gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base \
-      gstreamer1.0-plugins-base-apps gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
-      gstreamer1.0-tools \
-      imagemagick libgstreamer-plugins-base1.0-0 libgstreamer1.0-0 \
-      libjpeg-dev libnspr4 libpng-dev libwebp-dev unzip rsync "$icu_pkg"
+  manage_packages \
+    ca-certificates curl jq fontconfig \
+    gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-base-apps gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly \
+    gstreamer1.0-tools \
+    imagemagick libgstreamer-plugins-base1.0-0 libgstreamer1.0-0 \
+    libjpeg-dev libnspr4 libpng-dev libwebp-dev unzip rsync "$icu_pkg"
 
   install_google_chrome
 
@@ -704,11 +761,11 @@ build_rsync_excludes() {
     "data/ts/"
 
     # Домашняя директория пользователя lampac (Chrome nssdb, сертификаты и т.д.)
+    # .playwright/ — НЕ исключаем: браузеры из релиза, должны обновляться вместе с приложением
     ".local/"
     ".aspnet/"
     ".claude/"
     ".config/"
-    ".playwright/"
 
     # Пользовательские данные приложения
     "users.json"
@@ -722,6 +779,10 @@ build_rsync_excludes() {
     # Пользовательские плагины и состояние
     "plugins/override/"
     "notifications_date.txt"
+
+    # Пользовательские переопределения сайтов NextHUB и Catalog ({site}.yaml, _.yaml)
+    "module/NextHUB/override/"
+    "module/Catalog/override/"
 
     # Файл с пользовательскими дополнительными исключениями
     "excludes.conf"

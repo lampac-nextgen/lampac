@@ -101,7 +101,7 @@ public partial class ProxyAPI
         var uri = new Uri($"{servUri}{servPath}{httpContext.Request.QueryString.Value}");
 
         if (init.showOrigUri)
-            httpContext.Response.Headers["PX-Orig"] = uri.ToString();
+            httpContext.Response.Headers["PX-Orig"] = uri.AbsoluteUri;
 
         var client = FriendlyHttp.MessageClient(
             "proxy",
@@ -117,11 +117,18 @@ public partial class ProxyAPI
                 if (EventListener.ProxyApiCreateHttpRequest != null)
                 {
                     var em = new EventProxyApiCreateHttpRequest(decryptLink, decryptLink.plugin, httpContext.Request, decryptLink.headers, uri, request);
-                    await InvokeProxyApiCreateHttpRequestHandlers(em).ConfigureAwait(false);
+                    if (!await InvokeProxyApiCreateHttpRequestHandlers(em).ConfigureAwait(false))
+                    {
+                        httpContext.Response.StatusCode = StatusCodes.Status502BadGateway;
+                        return;
+                    }
                 }
 
                 if (init.showOrigUri)
-                    httpContext.Response.Headers["PX-Req"] = request.RequestUri.ToString();
+                {
+                    httpContext.Response.Headers["PX-Req"] = request.RequestUri.AbsoluteUri;
+                    httpContext.Response.Headers["PX-ReqHeaders"] = request.ToDebugHeaderValue();
+                }
 
                 using (var ctsHttp = CancellationTokenSource.CreateLinkedTokenSource(httpContext.RequestAborted))
                 {

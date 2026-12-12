@@ -2219,6 +2219,15 @@
         } catch (e) { return ''; }
       }
 
+      function resolveWebLogToken(cb) {
+        var pw = weblogPasswdFromCookie();
+        if (pw) { cb(pw); return; }
+        fetch('/weblog/ws-token', { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) { cb(d && d.token ? d.token : ''); })
+          .catch(function () { cb(''); });
+      }
+
       var client = new NativeWsClient('/nws?ver=1', {
         autoReconnect: true,
         reconnectDelay: 2000,
@@ -2227,7 +2236,9 @@
           outageReported = false;
           statusDot.className = 'status-pill live';
           statusText.textContent = 'Live';
-          client.invoke('RegistryWebLog', weblogPasswdFromCookie());
+          resolveWebLogToken(function (tok) {
+            if (tok) client.invoke('RegistryWebLog', tok);
+          });
         },
         onClose: function () {
           statusDot.className = 'status-pill error';

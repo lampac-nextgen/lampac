@@ -332,7 +332,11 @@
     <main class="auth-main">
       <div class="auth-card">
         <h1>Вход</h1>
-        <p class="lead">Введите пароль доступа к панели. Сессия сохраняется в cookie на 180 дней.</p>
+        <p class="lead" id="authLead">Введите пароль доступа к панели. Сессия сохраняется в cookie на 180 дней.</p>
+        <div id="oidcBlock" style="display:none;margin-bottom:16px">
+          <a id="oidcBtn" href="/oidc/admin/login" class="btn btn-primary" style="display:flex;align-items:center;justify-content:center;width:100%;text-decoration:none;box-sizing:border-box">Войти через OIDC</a>
+        </div>
+        <div id="oidcDivider" style="display:none;text-align:center;font-size:12px;opacity:.6;margin:0 0 16px">или по паролю</div>
         <form class="auth-form" id="loginForm">
           <div class="auth-field">
             <label for="password">Пароль</label>
@@ -385,6 +389,39 @@
         }
       });
 
+      function safeReturnUrl(fallback) {
+        try {
+          var p = new URLSearchParams(window.location.search).get('returnUrl') || '';
+          if (p.charAt(0) === '/' && p.indexOf('//') !== 0) return p;
+        } catch (e) { }
+        return fallback;
+      }
+
+      var returnUrl = safeReturnUrl('/weblog');
+
+      fetch('/oidc/config', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (cfg) {
+          if (!cfg || !cfg.admin || !cfg.admin.enabled) return;
+          var btn = $('#oidcBtn');
+          var block = $('#oidcBlock');
+          var div = $('#oidcDivider');
+          var form = $('#loginForm');
+          var lead = $('#authLead');
+          var loginUrl = (cfg.admin.loginPath || '/oidc/admin/login') + '?returnUrl=' + encodeURIComponent(returnUrl);
+          btn.href = loginUrl;
+          btn.textContent = 'Войти через ' + (cfg.admin.name || cfg.name || 'OIDC');
+          block.style.display = 'block';
+          if (cfg.admin.disablePasswordLogin) {
+            form.style.display = 'none';
+            div.style.display = 'none';
+            lead.textContent = 'Вход по паролю отключён. Авторизуйтесь через ' + (cfg.admin.name || cfg.name || 'OIDC') + '.';
+          } else {
+            div.style.display = 'block';
+          }
+        })
+        .catch(function () { });
+
       $('#loginForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var password = $('#password').value;
@@ -393,7 +430,7 @@
           '; max-age=' + maxAge +
           '; path=/; SameSite=Lax' +
           (window.isSecureContext ? '; Secure' : '');
-        window.location.href = '/weblog';
+        window.location.href = returnUrl;
       });
     })();
   </script>

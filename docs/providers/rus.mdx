@@ -1,14 +1,15 @@
 ---
 title: "Российские VOD-провайдеры (OnlineRUS)"
 sidebarTitle: "OnlineRUS"
-description: "23 российских CDN группы OnlineRUS: Collaps, Mirage, HDVB, Gencit и другие."
-keywords: ["OnlineRUS", "Collaps", "Mirage", "HDVB", "Gencit", "Kinoteatrkg"]
+description: "26 российских CDN группы OnlineRUS: Collaps, Mirage, HDVB, Gencit, RuDub и другие."
+keywords: ["OnlineRUS", "Collaps", "Mirage", "HDVB", "Gencit", "Kinoteatrkg", "RuDub"]
 ---
 
 Группа `OnlineRUS` загружается с модулем Online. Отключите всю группу через `SkipModules: ["OnlineRUS"]`.
 
 | Провайдер | Примечания |
 | --- | --- |
+| `Aladin` | Балансер на базе источника Alloha |
 | `CDNvideohub` | CDN |
 | `Collaps` | Обычный и DASH |
 | `FanCDN` | fanserial |
@@ -21,15 +22,18 @@ keywords: ["OnlineRUS", "Collaps", "Mirage", "HDVB", "Gencit", "Kinoteatrkg"]
 | `Kinotochka` | Разнообразный контент |
 | `LeProduction` | Производственный контент |
 | `Mirage` | Мультиозвучка |
+| `NinePeso` | Фильмы и сериалы; live-поиск, выбор озвучек, `/lite/ninepeso` |
 | `Phantom` | Регулярные обновления |
 | `PizdatoeHD` | HD |
+| `Redheadsound` | `/lite/redheadsound`, источник RHS через плеер ladoni; вне РФ **нужен российский прокси** (`useproxy`, `useproxystream`, `proxy`) |
+| `RuDub` | Сериалы, `/lite/rudub`; `streamproxy: false`, `httptimeout` 6 |
 | `RutubeMovie` | Rutube |
 | `Spectre` | Актуальные релизы |
 | `VeoVeo` | Офлайн `data/veoveo.json` |
 | `Vibix` | Библиотека |
-| `VideoDB` / `Videoseed` | `/lite/videodb`, `/lite/videoseed` |
+| `VideoDB` / `Videoseed` | `/lite/videodb`, `/lite/videoseed`; у `VideoDB` `httptimeout` 30 |
 | `VkMovie` | ВКонтакте |
-| `Zetflix` / `ZetflixDB` | Два варианта |
+| `Zetflix` / `ZetflixDB` | Два варианта; `ZetflixDB` идёт через `VideoDB` и требует cookie `wd_approval` в `VideoDB.headers` или Chrome в `VideoDB.cdp` |
 
 ## FlixCDN
 
