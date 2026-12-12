@@ -18,6 +18,7 @@ internal static class VpnKeepaliveService
     static readonly object _lock = new();
     static readonly SemaphoreSlim _checkLock = new(1, 1);
     static readonly ConcurrentDictionary<string, int> _failures = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, byte> _reportedDown = new(StringComparer.OrdinalIgnoreCase);
 
     static CancellationTokenSource? _cts;
     static DateTimeOffset? _lastCheckAt;
@@ -188,7 +189,7 @@ internal static class VpnKeepaliveService
                 if (!isExternal)
                     managedTotal++;
 
-                int prev = _failures.TryGetValue(profile.id, out int oldCount) ? oldCount : 0;
+                int prev = _failures.TryGetValue(profile.id, out int oldCount) ? oldCount : Math.Max(0, profile.consecutiveFailures);
 
                 if (res.Ok)
                 {
@@ -234,15 +235,18 @@ internal static class VpnKeepaliveService
 
             foreach (string id in recovered)
             {
+                _reportedDown.TryRemove(id, out _);
                 SmartDomainRouter.ClearOutboundCooldowns(id);
                 SingBoxProcessManager.AppendLog($"keepalive: {id} recovered");
             }
 
             foreach (var (id, count, error) in newlyFailed)
             {
-                int moved = SmartDomainRouter.FailoverFromOutbound(id, $"keepalive failed ({count}x): {error}");
-                if (count == threshold || moved > 0)
-                    SingBoxProcessManager.AppendLog($"keepalive: {id} down ({count}x: {error}), failed over {moved} domain(s)");
+                bool crossed = count == threshold || !_reportedDown.ContainsKey(id);
+                _reportedDown[id] = 0;
+                int moved = SmartDomainRouter.FailoverFromOutbound(id, $"keepalive failed ({count}x): {error}", closeTunnels: crossed);
+                if (crossed || moved > 0)
+                    SingBoxProcessManager.AppendLog($"keepalive: {id} down ({count}x: {error}), failed over {moved} binding(s)");
             }
 
             if (needsManaged && policy.restartProcessOnAllFailed &&

@@ -372,14 +372,18 @@ public class SingBoxController : BaseController
     [Route("/singbox/api/bindings/probe")]
     public async Task<ActionResult> ProbeDomain([FromBody] ProbeBody body, CancellationToken ct)
     {
+        string? key = SmartDomainRouter.IsProviderKey(body?.domain?.Trim()) ? body!.domain!.Trim().ToLowerInvariant() : null;
         string target = !string.IsNullOrWhiteSpace(body?.url)
             ? body.url.Trim()
-            : (!string.IsNullOrWhiteSpace(body?.domain) ? $"https://{body.domain.Trim()}/" : "");
+            : key != null
+                ? StateStore.GetBinding(key)?.lastProbeUrl ?? ""
+                : (!string.IsNullOrWhiteSpace(body?.domain) ? $"https://{body.domain.Trim()}/" : "");
 
         if (string.IsNullOrWhiteSpace(target))
             return JsonError(400, "domain or url is required");
 
-        var binding = await SmartDomainRouter.EnsureSelectedAsync(target, null, forceReprobe: true, waitAll: true, ct: ct).ConfigureAwait(false);
+        RouteRule? rule = key != null ? SmartDomainRouter.RuleForBindingKey(key, StateStore.SnapshotState()) : null;
+        var binding = await SmartDomainRouter.EnsureSelectedAsync(target, rule, forceReprobe: true, waitAll: true, ct: ct, bindingKey: key).ConfigureAwait(false);
         return JsonOk(new { ok = true, binding, bindings = StateStore.GetBindings() });
     }
 
@@ -390,7 +394,12 @@ public class SingBoxController : BaseController
         if (string.IsNullOrWhiteSpace(body?.domain))
             return JsonError(400, "domain required");
 
-        string host = SmartDomainRouter.ExtractHost(body.domain);
+        string host = SmartDomainRouter.IsProviderKey(body.domain.Trim())
+            ? body.domain.Trim().ToLowerInvariant()
+            : SmartDomainRouter.ExtractHost(body.domain);
+        if (string.IsNullOrEmpty(host))
+            return JsonError(400, "invalid domain");
+
         var b = StateStore.GetBinding(host) ?? new DomainBinding { domain = host };
         b.activeOutboundId = string.IsNullOrWhiteSpace(body.outboundId) ? null : body.outboundId.Trim();
         b.pinnedManually = body.pinned && b.activeOutboundId != null;

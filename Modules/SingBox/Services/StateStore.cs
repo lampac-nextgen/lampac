@@ -150,6 +150,32 @@ internal static class StateStore
         }
     }
 
+    public static DomainBinding? UpdateBinding(string domain, Func<DomainBinding, bool> mutator, bool create = true)
+    {
+        if (string.IsNullOrWhiteSpace(domain))
+            return null;
+
+        string key = domain.Trim().ToLowerInvariant();
+        lock (Sync)
+        {
+            DomainBinding b;
+            if (_bindings.TryGetValue(key, out var current))
+                b = CloneBinding(current);
+            else if (create)
+                b = new DomainBinding { domain = key };
+            else
+                return null;
+
+            b.domain = key;
+            if (mutator(b))
+            {
+                _bindings[key] = CloneBinding(b);
+                SaveBindingsUnlocked();
+            }
+            return b;
+        }
+    }
+
     public static bool RemoveBinding(string domain)
     {
         if (string.IsNullOrWhiteSpace(domain))

@@ -93,6 +93,24 @@ public class SmartRoutingPolicy
 
     public int reprobeIntervalMinutes { get; set; } = 60;
 
+    public bool providerAffinity { get; set; } = true;
+
+    public int connectTimeoutMs { get; set; } = 5000;
+
+    public int streamDenyThreshold { get; set; } = 3;
+
+    public int streamDenyWindowSeconds { get; set; } = 60;
+
+    public int streamDenyMemoryMinutes { get; set; } = 30;
+
+    public int streamPenaltyMaxMinutes { get; set; } = 360;
+
+    public int apiDenyThreshold { get; set; } = 2;
+
+    public int apiDenyWindowSeconds { get; set; } = 120;
+
+    public int relayIdleTimeoutSeconds { get; set; } = 300;
+
     public List<int> denyStatusCodes { get; set; } = new()
     {
         401, 403, 407, 429, 451, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526

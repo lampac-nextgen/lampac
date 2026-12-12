@@ -8,8 +8,13 @@ using Shared.Services;
 using SingBox.Models;
 using SingBox.Services;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 
 namespace SingBox;
@@ -18,6 +23,12 @@ public class ModInit : IModuleLoaded
 {
     public static SingBoxConf conf = new();
     public static string? modpath;
+
+    static readonly object proxySync = new();
+    static readonly ConcurrentDictionary<string, byte> implicitProviders = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConditionalWeakTable<BaseSettings, object> forcedStreamProxy = new();
+    static readonly FieldInfo? httpClientHandlerField = typeof(HttpMessageInvoker).GetField("_handler", BindingFlags.Instance | BindingFlags.NonPublic);
+    const string StreamTraceItem = "singbox:stream";
 
     public void Loaded(InitspaceModel initspace)
     {
@@ -31,6 +42,7 @@ public class ModInit : IModuleLoaded
         EventListener.HttpHandler += OnHttpHandler;
         EventListener.HttpResponse += OnHttpResponse;
         EventListener.HostStreamProxy += OnHostStreamProxy;
+        EventListener.ProxyApiCreateHttpRequest += OnProxyApiCreateHttpRequest;
     }
 
     public void Dispose()
@@ -40,6 +52,7 @@ public class ModInit : IModuleLoaded
         EventListener.HttpHandler -= OnHttpHandler;
         EventListener.HttpResponse -= OnHttpResponse;
         EventListener.HostStreamProxy -= OnHostStreamProxy;
+        EventListener.ProxyApiCreateHttpRequest -= OnProxyApiCreateHttpRequest;
 
         VpnKeepaliveService.Stop();
         SmartRouterProxy.Stop();
@@ -86,6 +99,12 @@ public class ModInit : IModuleLoaded
         if (!conf.enable || !conf.registerGlobalProxies || CoreInit.conf == null)
             return;
 
+        lock (proxySync)
+            SyncGlobalProxiesUnlocked();
+    }
+
+    static void SyncGlobalProxiesUnlocked()
+    {
         var state = StateStore.SnapshotState();
         int inPort = conf.inboundPort > 0 ? conf.inboundPort : 10880;
         int routerPort = conf.routerPort > 0 ? conf.routerPort : 10881;
@@ -101,9 +120,14 @@ public class ModInit : IModuleLoaded
             list = [$"http://smart:{secret}@127.0.0.1:{routerPort}"]
         });
 
-        foreach (var rule in state.routes.Where(r => r.enabled && r.matchType == "provider" && !string.IsNullOrWhiteSpace(r.pattern)))
+        var providers = state.routes
+            .Where(r => r.enabled && r.matchType == "provider" && !string.IsNullOrWhiteSpace(r.pattern))
+            .Select(r => r.pattern.Trim())
+            .Concat(implicitProviders.Keys)
+            .Distinct(StringComparer.Ordinal);
+
+        foreach (string provider in providers)
         {
-            string provider = rule.pattern.Trim();
             kept.Add(new ProxySettings
             {
                 name = $"singbox:provider:{provider}",
@@ -132,9 +156,14 @@ public class ModInit : IModuleLoaded
         if (!conf.enable || e.init == null || string.IsNullOrWhiteSpace(e.init.plugin))
             return;
 
+        SmartDomainRouter.RegisterProviderApi(e.init.plugin, string.IsNullOrWhiteSpace(e.init.apihost) ? e.init.host : e.init.apihost);
+
         var rule = SmartDomainRouter.MatchProviderRule(e.init.plugin);
         if (rule == null)
+        {
+            ApplyProviderAffinity(e.init);
             return;
+        }
 
         if (rule.mode == "direct")
         {
@@ -167,11 +196,74 @@ public class ModInit : IModuleLoaded
             e.init.useproxy = true;
             e.init.globalnameproxy = $"singbox:provider:{rule.pattern.Trim()}";
             if (conf.interceptStreamProxy && rule.proxyStreams)
+                ForceStreamProxy(e.init);
+        }
+    }
+
+    static void ApplyProviderAffinity(BaseSettings init)
+    {
+        var state = StateStore.State;
+        if (!conf.registerGlobalProxies || !state.smart.enable || !state.smart.providerAffinity || init.rhub || init.useproxy)
+            return;
+
+        if (!string.IsNullOrEmpty(init.globalnameproxy) ||
+            init.proxy?.list?.Length > 0 || !string.IsNullOrEmpty(init.proxy?.file) || !string.IsNullOrEmpty(init.proxy?.url))
+            return;
+
+        var fallback = SmartDomainRouter.DefaultRule(state);
+        if (fallback != null ? fallback.mode != "smart" : !state.smart.globalSmartMode)
+            return;
+
+        string provider = init.plugin.Trim();
+        if (provider.Length == 0 || provider.Length > 64 || !provider.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+            return;
+
+        string name = $"singbox:provider:{provider}";
+        if (implicitProviders.TryAdd(provider, 0) || CoreInit.conf.globalproxy?.Any(p => p?.name == name) != true)
+            SyncGlobalProxies();
+
+        init.useproxy = true;
+        init.globalnameproxy = name;
+        if (conf.interceptStreamProxy && (fallback?.proxyStreams ?? true))
+            ForceStreamProxy(init);
+    }
+
+    static void ForceStreamProxy(BaseSettings init)
+    {
+        if (!init.streamproxy && !init.useproxystream && !init.apnstream)
+            forcedStreamProxy.AddOrUpdate(init, true);
+
+        init.streamproxy = true;
+        init.useproxystream = true;
+    }
+
+    static WebProxy? ClientProxy(HttpClient? client)
+    {
+        if (client == null || httpClientHandlerField == null)
+            return null;
+
+        try
+        {
+            var handler = httpClientHandlerField.GetValue(client) as HttpMessageHandler;
+            for (int depth = 0; handler != null && depth < 8; depth++)
             {
-                e.init.streamproxy = true;
-                e.init.useproxystream = true;
+                switch (handler)
+                {
+                    case HttpClientHandler h:
+                        return h.UseProxy ? h.Proxy as WebProxy : null;
+                    case SocketsHttpHandler sh:
+                        return sh.UseProxy ? sh.Proxy as WebProxy : null;
+                    case DelegatingHandler d:
+                        handler = d.InnerHandler;
+                        break;
+                    default:
+                        return null;
+                }
             }
         }
+        catch { }
+
+        return null;
     }
 
     static void OnHttpHandler(EventHttpHandler e)
@@ -213,16 +305,80 @@ public class ModInit : IModuleLoaded
         if (!conf.enable || !conf.interceptHttp || e.response == null || string.IsNullOrEmpty(e.url))
             return Task.CompletedTask;
 
-        string domain = SmartDomainRouter.ExtractHost(e.url);
-        if (string.IsNullOrEmpty(domain))
+        WebProxy? proxy = ClientProxy(e.client);
+        if (!SmartRouterProxy.IsRouterProxy(proxy))
             return Task.CompletedTask;
 
-        var binding = StateStore.GetBinding(domain);
-        if (binding == null || string.IsNullOrWhiteSpace(binding.activeOutboundId))
+        ProxyUser user = SmartRouterProxy.ParseProxy(proxy);
+        if (!string.IsNullOrWhiteSpace(user.ForcedOutbound))
             return Task.CompletedTask;
 
-        var headers = e.response.Headers.Concat(e.response.Content.Headers);
-        SmartDomainRouter.ReportLiveResponse(e.url, binding.activeOutboundId, (int)e.response.StatusCode, headers);
+        var res = SmartDomainRouter.Resolve(e.url, user.Provider);
+        if (res.Mode != ResolvedMode.Smart)
+            return Task.CompletedTask;
+
+        var route = SmartRouterProxy.GetRoute(res.Domain, res.BindingKey, SmartDomainRouter.IsHintUsable(user.PreferredOutbound) ? user.PreferredOutbound : null);
+        if (route == null)
+            return Task.CompletedTask;
+
+        var headers = e.response.Content != null
+            ? e.response.Headers.Concat(e.response.Content.Headers)
+            : e.response.Headers;
+        SmartDomainRouter.ReportApiResponse(route.BindingKey, route.OutboundId, (int)e.response.StatusCode, headers);
+        return Task.CompletedTask;
+    }
+
+    static Task OnProxyApiCreateHttpRequest(EventProxyApiCreateHttpRequest e)
+    {
+        if (!conf.enable || e.uri == null || e.request?.HttpContext == null)
+            return Task.CompletedTask;
+
+        ProxyUser user = SmartRouterProxy.ParseProxy(e.decryptLink?.proxy);
+        if (string.IsNullOrWhiteSpace(user.Provider) || !string.IsNullOrWhiteSpace(user.ForcedOutbound))
+            return Task.CompletedTask;
+
+        var res = SmartDomainRouter.Resolve(e.uri.AbsoluteUri, user.Provider);
+        if (res.Mode != ResolvedMode.Smart)
+            return Task.CompletedTask;
+
+        string? hint = SmartDomainRouter.IsHintUsable(user.PreferredOutbound) ? user.PreferredOutbound : null;
+        string feedbackKey;
+        if (hint != null)
+            feedbackKey = SmartDomainRouter.ApiBindingKey(user.Provider);
+        else if (string.IsNullOrWhiteSpace(user.PreferredOutbound) && !SmartDomainRouter.IsProviderKey(res.BindingKey))
+            feedbackKey = res.BindingKey;
+        else
+            return Task.CompletedTask;
+
+        var ctx = e.request.HttpContext;
+        if (ctx.Items.ContainsKey(StreamTraceItem))
+            return Task.CompletedTask;
+
+        ctx.Items[StreamTraceItem] = true;
+        string host = e.uri.Host;
+        string bindingKey = res.BindingKey;
+
+        try
+        {
+            ctx.Response.OnStarting(() =>
+            {
+                try
+                {
+                    var route = SmartRouterProxy.GetRoute(host, bindingKey, hint);
+                    if (route != null && (hint == null || string.Equals(route.OutboundId, hint, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var headers = ctx.Response.Headers
+                            .Select(h => new KeyValuePair<string, IEnumerable<string>>(h.Key, h.Value.ToArray()!))
+                            .ToList();
+                        SmartDomainRouter.ReportStreamResponse(feedbackKey, route.OutboundId, ctx.Response.StatusCode, headers);
+                    }
+                }
+                catch { }
+                return Task.CompletedTask;
+            });
+        }
+        catch { }
+
         return Task.CompletedTask;
     }
 
@@ -232,7 +388,7 @@ public class ModInit : IModuleLoaded
             return null;
 
         if (e.proxy != null)
-            return null;
+            return PinRouterStreamProxy(e);
 
         var res = SmartDomainRouter.Resolve(e.uri, e.conf.plugin);
         if (res.Rule == null || !res.Rule.proxyStreams)
@@ -265,5 +421,39 @@ public class ModInit : IModuleLoaded
             e.conf.plugin,
             prefix: [hostPrefix, "/proxy/"]
         );
+    }
+
+    static string? PinRouterStreamProxy(EventHostStreamProxy e)
+    {
+        if (!SmartRouterProxy.IsRouterProxy(e.proxy))
+            return null;
+
+        ProxyUser user = SmartRouterProxy.ParseProxy(e.proxy);
+        if (!string.IsNullOrWhiteSpace(user.ForcedOutbound))
+            return null;
+
+        string? provider = user.Provider ?? e.conf.plugin;
+        if (string.IsNullOrWhiteSpace(provider))
+            return null;
+
+        var res = SmartDomainRouter.Resolve(e.uri, provider);
+        if (res.Mode is ResolvedMode.Direct or ResolvedMode.Bypass || (res.Rule != null && !res.Rule.proxyStreams))
+        {
+            if (!forcedStreamProxy.TryGetValue(e.conf, out _))
+                return null;
+
+            int cut = e.uri.IndexOfAny([' ', '#']);
+            return cut > 0 ? e.uri[..cut] : e.uri;
+        }
+
+        if (res.Mode != ResolvedMode.Smart)
+            return null;
+
+        string? exit = SmartDomainRouter.CurrentApiExit(provider);
+        if (string.IsNullOrWhiteSpace(exit))
+            return null;
+
+        e.proxy!.Credentials = new NetworkCredential(SmartRouterProxy.HintUser(provider, exit), SingBoxProcessManager.SessionPassword);
+        return null;
     }
 }

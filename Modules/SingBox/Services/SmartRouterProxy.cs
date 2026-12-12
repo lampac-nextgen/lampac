@@ -1,5 +1,7 @@
 using SingBox.Models;
 using System;
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -10,9 +12,42 @@ using System.Threading.Tasks;
 
 namespace SingBox.Services;
 
+internal sealed record RouteTrace(string BindingKey, string OutboundId, string? PreferredOutbound, DateTimeOffset At);
+
+internal readonly record struct ProxyUser(string? Provider, string? PreferredOutbound, string? ForcedOutbound);
+
+internal sealed class RelayInfo
+{
+    public RelayInfo(string host, string bindingKey, string outboundId, string? preferredOutbound, CancellationTokenSource cts)
+    {
+        Host = host;
+        BindingKey = bindingKey;
+        OutboundId = outboundId;
+        PreferredOutbound = preferredOutbound;
+        Cts = cts;
+        Touch();
+    }
+
+    public string Host { get; }
+    public string BindingKey { get; }
+    public string OutboundId { get; }
+    public string? PreferredOutbound { get; }
+    public bool Hinted => PreferredOutbound != null;
+    public CancellationTokenSource Cts { get; }
+    public DateTimeOffset StartedAt { get; } = DateTimeOffset.UtcNow;
+    public volatile bool Evicted;
+
+    long _lastActivity;
+    public void Touch() => Interlocked.Exchange(ref _lastActivity, Environment.TickCount64);
+    public long IdleMs => Environment.TickCount64 - Interlocked.Read(ref _lastActivity);
+}
+
 internal static class SmartRouterProxy
 {
     static readonly object _lock = new();
+    static readonly ConcurrentDictionary<string, RouteTrace> _traces = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<long, RelayInfo> _relays = new();
+    static long _relaySeq;
     static TcpListener? _listener;
     static CancellationTokenSource? _cts;
     static int _port;
@@ -20,19 +55,130 @@ internal static class SmartRouterProxy
     public static bool IsRunning => _listener != null && _cts != null && !_cts.IsCancellationRequested;
     public static int Port => _port;
 
-    public static WebProxy CreateWebProxy(string? providerHint = null)
+    static int EffectivePort => _port > 0 ? _port : (ModInit.conf.routerPort > 0 ? ModInit.conf.routerPort : 10881);
+
+    public static WebProxy CreateWebProxy(string? providerHint = null, string? preferredOutbound = null)
     {
-        int port = _port > 0 ? _port : (ModInit.conf.routerPort > 0 ? ModInit.conf.routerPort : 10881);
-        var cred = new NetworkCredential(providerHint ?? "smart", SingBoxProcessManager.SessionPassword);
-        return new WebProxy($"http://127.0.0.1:{port}", false, null, cred);
+        string user = string.IsNullOrWhiteSpace(providerHint)
+            ? "smart"
+            : string.IsNullOrWhiteSpace(preferredOutbound) ? providerHint : HintUser(providerHint, preferredOutbound);
+        var cred = new NetworkCredential(user, SingBoxProcessManager.SessionPassword);
+        return new WebProxy($"http://127.0.0.1:{EffectivePort}", false, null, cred);
     }
 
     public static WebProxy CreateWebProxyForOutbound(string outboundId)
     {
-        int port = _port > 0 ? _port : (ModInit.conf.routerPort > 0 ? ModInit.conf.routerPort : 10881);
         var cred = new NetworkCredential($"out_{outboundId.Trim()}", SingBoxProcessManager.SessionPassword);
-        return new WebProxy($"http://127.0.0.1:{port}", false, null, cred);
+        return new WebProxy($"http://127.0.0.1:{EffectivePort}", false, null, cred);
     }
+
+    public static string HintUser(string provider, string outboundId) => $"{provider.Trim()}@{outboundId.Trim()}";
+
+    public static bool IsRouterProxy(WebProxy? proxy)
+    {
+        Uri? addr = proxy?.Address;
+        return addr != null && addr.IsLoopback && addr.Port == EffectivePort;
+    }
+
+    public static ProxyUser ParseProxy(WebProxy? proxy)
+        => IsRouterProxy(proxy) ? ParseUser((proxy!.Credentials as NetworkCredential)?.UserName) : default;
+
+    public static ProxyUser ParseUser(string? user)
+    {
+        if (string.IsNullOrWhiteSpace(user) || string.Equals(user, "smart", StringComparison.OrdinalIgnoreCase))
+            return default;
+
+        user = user.Trim();
+        if (user.StartsWith("out_", StringComparison.OrdinalIgnoreCase) || user.StartsWith("out/", StringComparison.OrdinalIgnoreCase))
+            return new ProxyUser(null, null, user[4..].Trim());
+
+        int at = user.LastIndexOf('@');
+        if (at > 0 && at < user.Length - 1)
+            return new ProxyUser(user[..at].Trim(), user[(at + 1)..].Trim(), null);
+
+        return new ProxyUser(user, null, null);
+    }
+
+    static string TraceKey(string host, string bindingKey, string? preferredOutbound)
+        => $"{host.Trim().ToLowerInvariant()}|{bindingKey.Trim().ToLowerInvariant()}|{preferredOutbound?.Trim().ToLowerInvariant()}";
+
+    public static RouteTrace? GetRoute(string host, string bindingKey, string? preferredOutbound, TimeSpan? maxAge = null)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(bindingKey))
+            return null;
+
+        RelayInfo? live = null;
+        foreach (var r in _relays.Values)
+        {
+            if (r.Evicted ||
+                !string.Equals(r.Host, host, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(r.BindingKey, bindingKey, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(r.PreferredOutbound, preferredOutbound, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (live == null || r.StartedAt > live.StartedAt)
+                live = r;
+        }
+
+        if (live != null)
+            return new RouteTrace(live.BindingKey, live.OutboundId, live.PreferredOutbound, DateTimeOffset.UtcNow);
+
+        if (!_traces.TryGetValue(TraceKey(host, bindingKey, preferredOutbound), out var trace))
+            return null;
+
+        return trace.At + (maxAge ?? TimeSpan.FromMinutes(30)) > DateTimeOffset.UtcNow ? trace : null;
+    }
+
+    public static int CancelRelays(Func<RelayInfo, bool> match)
+    {
+        int count = 0;
+        foreach (var r in _relays.Values)
+        {
+            if (r.Evicted || !match(r))
+                continue;
+
+            r.Evicted = true;
+            try { r.Cts.Cancel(); } catch { }
+            count++;
+        }
+        return count;
+    }
+
+    static void RecordRoute(string host, RouteResolution resolution, string? outboundId, string? preferredOutbound)
+    {
+        if (resolution.Mode != ResolvedMode.Smart || string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(outboundId))
+            return;
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        _traces[TraceKey(host, resolution.BindingKey, preferredOutbound)] = new RouteTrace(resolution.BindingKey, outboundId, preferredOutbound, now);
+
+        if (_traces.Count > 4096)
+        {
+            foreach (var kv in _traces)
+            {
+                if (kv.Value.At.AddMinutes(30) < now)
+                    _traces.TryRemove(kv.Key, out _);
+            }
+
+            if (_traces.Count > 4096)
+                _traces.Clear();
+        }
+    }
+
+    static (RouteResolution resolution, string? preferred) ResolveFor(string url, string host, ProxyUser user)
+    {
+        if (!string.IsNullOrWhiteSpace(user.ForcedOutbound))
+            return (new RouteResolution(ResolvedMode.Pinned, user.ForcedOutbound, null, host, host), null);
+
+        RouteResolution res = SmartDomainRouter.Resolve(url, user.Provider);
+        if (res.Mode == ResolvedMode.Smart && SmartDomainRouter.IsHintUsable(user.PreferredOutbound))
+            return (res with { OutboundId = user.PreferredOutbound }, user.PreferredOutbound);
+
+        return (res, null);
+    }
+
+    static int ConnectTimeoutMs()
+        => Math.Clamp(StateStore.State.smart.connectTimeoutMs, 1000, 30000);
 
     public static void Start(int port)
     {
@@ -111,7 +257,7 @@ internal static class SmartRouterProxy
                 string method = parts[0];
                 string target = parts[1];
                 string version = parts[2];
-                (bool hasAuth, string? providerHint, string? forcedOutbound) = ExtractProxyHint(headers);
+                (bool hasAuth, ProxyUser user) = ExtractProxyHint(headers);
                 if (!hasAuth)
                 {
                     byte[] authReq = Encoding.ASCII.GetBytes(
@@ -126,29 +272,27 @@ internal static class SmartRouterProxy
                 if (string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase))
                 {
                     (string host, int port) = ParseHostPort(target, 443);
-                    await HandleConnectAsync(clientStream, host, port, providerHint, forcedOutbound, ct).ConfigureAwait(false);
+                    await HandleConnectAsync(clientStream, host, port, user, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    await HandleHttpForwardAsync(clientStream, method, target, version, headers, extraBody, providerHint, forcedOutbound, ct).ConfigureAwait(false);
+                    await HandleHttpForwardAsync(clientStream, method, target, version, headers, extraBody, user, ct).ConfigureAwait(false);
                 }
             }
             catch { }
         }
     }
 
-    static async Task HandleConnectAsync(NetworkStream clientStream, string host, int port, string? providerHint, string? forcedOutbound, CancellationToken ct)
+    static async Task HandleConnectAsync(NetworkStream clientStream, string host, int port, ProxyUser user, CancellationToken ct)
     {
         string probeUrl = port == 443 ? $"https://{host}/" : $"https://{host}:{port}/";
-        RouteResolution resolution = !string.IsNullOrWhiteSpace(forcedOutbound)
-            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, host, host)
-            : SmartDomainRouter.Resolve(probeUrl, providerHint);
+        (RouteResolution resolution, string? preferred) = ResolveFor(probeUrl, host, user);
         TcpClient? upstream = null;
         string? usedOutbound = null;
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            string outboundId = await PickOutboundAsync(resolution, probeUrl, attempt > 0, ct).ConfigureAwait(false);
+            string outboundId = await PickOutboundAsync(resolution, probeUrl, ct).ConfigureAwait(false);
             usedOutbound = outboundId;
 
             try
@@ -164,19 +308,22 @@ internal static class SmartRouterProxy
                 if (resolution.Mode == ResolvedMode.Smart)
                 {
                     SmartDomainRouter.ReportFailure(resolution.BindingKey, outboundId, ex.Message, resolution.Rule);
-                    resolution = SmartDomainRouter.Resolve(probeUrl, providerHint);
+                    resolution = SmartDomainRouter.Resolve(probeUrl, user.Provider);
+                    preferred = null;
                     continue;
                 }
                 break;
             }
         }
 
-        if (upstream == null)
+        if (upstream == null || usedOutbound == null)
         {
             byte[] badGw = Encoding.ASCII.GetBytes("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             await clientStream.WriteAsync(badGw, ct).ConfigureAwait(false);
             return;
         }
+
+        RecordRoute(host, resolution, usedOutbound, preferred);
 
         using (upstream)
         {
@@ -186,13 +333,7 @@ internal static class SmartRouterProxy
             byte[] ok = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
             await clientStream.WriteAsync(ok, ct).ConfigureAwait(false);
 
-            using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task t1 = RelayAsync(clientStream, upStream, relayCts);
-            Task t2 = RelayAsync(upStream, clientStream, relayCts);
-            await Task.WhenAny(t1, t2).ConfigureAwait(false);
-            relayCts.Cancel();
-            try { await Task.WhenAll(t1, t2).ConfigureAwait(false); } catch { }
-            _ = usedOutbound;
+            await RunRelayAsync(clientStream, upStream, host, resolution, usedOutbound, preferred, ct).ConfigureAwait(false);
         }
     }
 
@@ -203,8 +344,7 @@ internal static class SmartRouterProxy
         string version,
         List<string> headers,
         byte[] extraBody,
-        string? providerHint,
-        string? forcedOutbound,
+        ProxyUser user,
         CancellationToken ct)
     {
         if (!Uri.TryCreate(target, UriKind.Absolute, out Uri? uri))
@@ -214,35 +354,37 @@ internal static class SmartRouterProxy
             return;
         }
 
-        RouteResolution resolution = !string.IsNullOrWhiteSpace(forcedOutbound)
-            ? new RouteResolution(ResolvedMode.Pinned, forcedOutbound, null, uri.Host, uri.Host)
-            : SmartDomainRouter.Resolve(target, providerHint);
+        (RouteResolution resolution, string? preferred) = ResolveFor(target, uri.Host, user);
+        string probeUrl = SmartDomainRouter.RootUrl(target);
         TcpClient? upstream = null;
         UpstreamProxyTarget? httpProxyTarget = null;
         string usedOutbound = "direct";
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            usedOutbound = await PickOutboundAsync(resolution, target, attempt > 0, ct).ConfigureAwait(false);
+            usedOutbound = await PickOutboundAsync(resolution, probeUrl, ct).ConfigureAwait(false);
             try
             {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(ConnectTimeoutMs());
+
                 UpstreamProxyTarget? up = SingBoxProcessManager.ResolveUpstream(usedOutbound);
                 if (up == null)
                 {
                     httpProxyTarget = null;
                     upstream = new TcpClient();
-                    await upstream.ConnectAsync(uri.Host, uri.Port, ct).ConfigureAwait(false);
+                    await upstream.ConnectAsync(uri.Host, uri.Port, timeoutCts.Token).ConfigureAwait(false);
                 }
                 else if (string.Equals(up.Scheme, "socks5", StringComparison.OrdinalIgnoreCase))
                 {
                     httpProxyTarget = null;
-                    upstream = await ConnectSocks5Async(up, uri.Host, uri.Port, ct).ConfigureAwait(false);
+                    upstream = await ConnectSocks5Async(up, uri.Host, uri.Port, timeoutCts.Token).ConfigureAwait(false);
                 }
                 else
                 {
                     httpProxyTarget = up;
                     upstream = new TcpClient();
-                    await upstream.ConnectAsync(up.Host, up.Port, ct).ConfigureAwait(false);
+                    await upstream.ConnectAsync(up.Host, up.Port, timeoutCts.Token).ConfigureAwait(false);
                 }
                 break;
             }
@@ -253,7 +395,8 @@ internal static class SmartRouterProxy
                 if (resolution.Mode == ResolvedMode.Smart)
                 {
                     SmartDomainRouter.ReportFailure(resolution.BindingKey, usedOutbound, ex.Message, resolution.Rule);
-                    resolution = SmartDomainRouter.Resolve(target, providerHint);
+                    resolution = SmartDomainRouter.Resolve(target, user.Provider);
+                    preferred = null;
                     continue;
                 }
                 break;
@@ -266,6 +409,8 @@ internal static class SmartRouterProxy
             await clientStream.WriteAsync(badGw, ct).ConfigureAwait(false);
             return;
         }
+
+        RecordRoute(uri.Host, resolution, usedOutbound, preferred);
 
         using (upstream)
         {
@@ -297,34 +442,96 @@ internal static class SmartRouterProxy
             if (extraBody.Length > 0)
                 await upStream.WriteAsync(extraBody, ct).ConfigureAwait(false);
 
-            using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            Task t1 = RelayAsync(clientStream, upStream, relayCts);
-            Task t2 = RelayAsync(upStream, clientStream, relayCts);
-            await Task.WhenAny(t1, t2).ConfigureAwait(false);
-            relayCts.Cancel();
-            try { await Task.WhenAll(t1, t2).ConfigureAwait(false); } catch { }
+            await RunRelayAsync(clientStream, upStream, uri.Host, resolution, usedOutbound, preferred, ct).ConfigureAwait(false);
         }
     }
 
-    static async Task<string> PickOutboundAsync(RouteResolution resolution, string probeUrl, bool forceReprobe, CancellationToken ct)
+    static async Task RunRelayAsync(Stream client, Stream upstream, string host, RouteResolution resolution, string outboundId, string? preferred, CancellationToken ct)
+    {
+        using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        string bindingKey = resolution.Mode == ResolvedMode.Smart ? resolution.BindingKey : "";
+        var info = new RelayInfo(host, bindingKey, outboundId, preferred, relayCts);
+        long id = Interlocked.Increment(ref _relaySeq);
+        _relays[id] = info;
+
+        try
+        {
+            int idleSec = Math.Clamp(StateStore.State.smart.relayIdleTimeoutSeconds, 0, 86400);
+            Task t1 = PumpAsync(client, upstream, info, relayCts.Token);
+            Task t2 = PumpAsync(upstream, client, info, relayCts.Token);
+            Task idle = WatchIdleAsync(info, idleSec, relayCts.Token);
+            await Task.WhenAny(t1, t2, idle).ConfigureAwait(false);
+            try { relayCts.Cancel(); } catch { }
+            try { await Task.WhenAll(t1, t2, idle).ConfigureAwait(false); } catch { }
+        }
+        finally
+        {
+            _relays.TryRemove(id, out _);
+            if (!info.Evicted)
+                RecordRoute(host, resolution, outboundId, preferred);
+        }
+    }
+
+    static async Task PumpAsync(Stream src, Stream dst, RelayInfo info, CancellationToken ct)
+    {
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(16384);
+        try
+        {
+            while (true)
+            {
+                int read = await src.ReadAsync(buffer.AsMemory(0, 16384), ct).ConfigureAwait(false);
+                if (read <= 0)
+                    break;
+
+                await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                info.Touch();
+            }
+        }
+        catch { }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    static async Task WatchIdleAsync(RelayInfo info, int idleSec, CancellationToken ct)
+    {
+        try
+        {
+            if (idleSec <= 0)
+            {
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+                return;
+            }
+
+            long limitMs = idleSec * 1000L;
+            var tick = TimeSpan.FromSeconds(Math.Clamp(idleSec / 4, 1, 15));
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(tick, ct).ConfigureAwait(false);
+                if (info.IdleMs >= limitMs)
+                    return;
+            }
+        }
+        catch { }
+    }
+
+    static async Task<string> PickOutboundAsync(RouteResolution resolution, string probeUrl, CancellationToken ct)
     {
         if (resolution.Mode is ResolvedMode.Direct or ResolvedMode.Bypass)
             return "direct";
 
-        if (resolution.Mode == ResolvedMode.Pinned && !string.IsNullOrWhiteSpace(resolution.OutboundId))
+        if (!string.IsNullOrWhiteSpace(resolution.OutboundId))
             return resolution.OutboundId;
 
-        if (!forceReprobe && !string.IsNullOrWhiteSpace(resolution.OutboundId))
-            return resolution.OutboundId;
-
-        var binding = await SmartDomainRouter.EnsureSelectedAsync(probeUrl, resolution.Rule, forceReprobe, waitAll: false, ct: ct).ConfigureAwait(false);
+        var binding = await SmartDomainRouter.EnsureSelectedAsync(probeUrl, resolution.Rule, false, waitAll: false, ct: ct, bindingKey: resolution.BindingKey).ConfigureAwait(false);
         return !string.IsNullOrWhiteSpace(binding.activeOutboundId) ? binding.activeOutboundId : "direct";
     }
 
     static async Task<TcpClient> ConnectTunnelAsync(string host, int port, string outboundId, CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        timeoutCts.CancelAfter(ConnectTimeoutMs());
 
         UpstreamProxyTarget? target = SingBoxProcessManager.ResolveUpstream(outboundId);
         if (target == null)
@@ -486,15 +693,6 @@ internal static class SmartRouterProxy
         return b[0];
     }
 
-    static async Task RelayAsync(Stream src, Stream dst, CancellationTokenSource cts)
-    {
-        try
-        {
-            await src.CopyToAsync(dst, 16384, cts.Token).ConfigureAwait(false);
-        }
-        catch { }
-    }
-
     static async Task<(string? firstLine, List<string> headers, byte[] extra)> ReadHttpHeaderBlockAsync(Stream stream, CancellationToken ct)
     {
         var ms = new MemoryStream();
@@ -541,7 +739,7 @@ internal static class SmartRouterProxy
         return -1;
     }
 
-    static (bool hasAuth, string? providerHint, string? forcedOutbound) ExtractProxyHint(List<string> headers)
+    static (bool hasAuth, ProxyUser user) ExtractProxyHint(List<string> headers)
     {
         foreach (string h in headers)
         {
@@ -556,21 +754,11 @@ internal static class SmartRouterProxy
             {
                 string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(val[6..].Trim()));
                 int colon = decoded.IndexOf(':');
-                string user = colon >= 0 ? decoded[..colon] : decoded;
-                if (string.IsNullOrWhiteSpace(user) || string.Equals(user, "smart", StringComparison.OrdinalIgnoreCase))
-                    return (true, null, null);
-
-                if (user.StartsWith("out_", StringComparison.OrdinalIgnoreCase))
-                    return (true, null, user[4..].Trim());
-
-                if (user.StartsWith("out/", StringComparison.OrdinalIgnoreCase))
-                    return (true, null, user[4..].Trim());
-
-                return (true, user, null);
+                return (true, ParseUser(colon >= 0 ? decoded[..colon] : decoded));
             }
             catch { }
         }
-        return (false, null, null);
+        return (false, default);
     }
 
     static (string host, int port) ParseHostPort(string target, int defaultPort)

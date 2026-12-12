@@ -47,6 +47,13 @@ internal sealed record RouteResolution(
 internal static class SmartDomainRouter
 {
     static readonly ConcurrentDictionary<string, SemaphoreSlim> _domainLocks = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, byte> _refreshing = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, (int count, DateTimeOffset since)> _denyCounters = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, string> _providerApi = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, List<(string exit, DateTimeOffset at)>> _streamDenyExits = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, (int strikes, DateTimeOffset last)> _streamPenalty = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, DateTimeOffset> _streamSuppressedUntil = new(StringComparer.OrdinalIgnoreCase);
+    static readonly ConcurrentDictionary<string, byte> _streamVerifying = new(StringComparer.OrdinalIgnoreCase);
 
     internal static Func<string, string, int, CancellationToken, Task<RawProbeResult>>? CustomProbeDelegate { get; set; }
 
@@ -61,7 +68,7 @@ internal static class SmartDomainRouter
             return new RouteResolution(ResolvedMode.Direct, "direct", null, domain, domain);
 
         RouteRule? rule = MatchRule(state.routes, url, domain, providerName);
-        string bindingKey = GetBindingKey(domain, rule);
+        string bindingKey = GetBindingKey(domain, rule, providerName, state.smart);
         if (rule != null)
         {
             if (rule.mode == "direct")
@@ -76,11 +83,11 @@ internal static class SmartDomainRouter
             }
 
             if (rule.mode == "smart" && state.smart.enable)
-                return ResolveSmartCached(domain, bindingKey, rule, state);
+                return ResolveSmartCached(domain, bindingKey, rule, state, url);
         }
 
         if (state.smart.enable && state.smart.globalSmartMode)
-            return ResolveSmartCached(domain, domain, null, state);
+            return ResolveSmartCached(domain, GetBindingKey(domain, null, providerName, state.smart), null, state, url);
 
         return new RouteResolution(ResolvedMode.Bypass, null, null, domain, domain);
     }
@@ -100,32 +107,187 @@ internal static class SmartDomainRouter
             string.Equals(r.pattern?.Trim(), providerName.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static string GetBindingKey(string domain, RouteRule? rule)
+    internal static string GetBindingKey(string domain, RouteRule? rule, string? providerName = null, SmartRoutingPolicy? policy = null)
     {
         if (rule != null && rule.matchType == "provider" && !string.IsNullOrWhiteSpace(rule.pattern))
-            return $"provider:{rule.pattern.Trim().ToLowerInvariant()}";
+            return ProviderKey(rule.pattern);
+
+        if ((rule == null || rule.matchType == "default") &&
+            !string.IsNullOrWhiteSpace(providerName) &&
+            (policy ?? StateStore.State.smart).providerAffinity)
+            return ProviderKey(providerName);
+
         return domain;
     }
 
-    static RouteResolution ResolveSmartCached(string domain, string bindingKey, RouteRule? rule, SingBoxState state)
+    internal static string ProviderKey(string provider) => $"provider:{provider.Trim().ToLowerInvariant()}";
+
+    internal static bool IsProviderKey(string? key) => key != null && key.StartsWith("provider:", StringComparison.OrdinalIgnoreCase);
+
+    public static void RegisterProviderApi(string? provider, string? host)
+    {
+        if (string.IsNullOrWhiteSpace(provider) || string.IsNullOrWhiteSpace(host) || host.Contains('{'))
+            return;
+
+        string h = host.Trim();
+        if (!h.Contains("://", StringComparison.Ordinal))
+            h = "https://" + h;
+
+        if (!Uri.TryCreate(h, UriKind.Absolute, out var u) || string.IsNullOrEmpty(u.Host) ||
+            (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            return;
+
+        _providerApi[ProviderKey(provider)] = $"{u.Scheme}://{u.Authority}/";
+    }
+
+    internal static string? ProviderApiUrl(string? provider)
+        => !string.IsNullOrWhiteSpace(provider) && _providerApi.TryGetValue(ProviderKey(provider), out string? url) ? url : null;
+
+    internal static string RootUrl(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps) && !string.IsNullOrEmpty(u.Host))
+            return $"{u.Scheme}://{u.Authority}/";
+
+        string host = ExtractHost(url);
+        return string.IsNullOrEmpty(host) ? url : $"https://{host}/";
+    }
+
+    static string ProbeUrlFor(string bindingKey, DomainBinding? existing, string fallbackUrl)
+    {
+        if (IsProviderKey(bindingKey) && _providerApi.TryGetValue(bindingKey, out string? api))
+            return api;
+
+        return RootUrl(!string.IsNullOrWhiteSpace(existing?.lastProbeUrl) ? existing.lastProbeUrl : fallbackUrl);
+    }
+
+    internal static bool IsHintUsable(string? outboundId)
+    {
+        if (string.IsNullOrWhiteSpace(outboundId))
+            return false;
+
+        var state = StateStore.State;
+        if (string.Equals(outboundId, "direct", StringComparison.OrdinalIgnoreCase))
+            return state.smart.includeDirect;
+
+        var profile = state.profiles.FirstOrDefault(p => p.enabled && string.Equals(p.id, outboundId, StringComparison.OrdinalIgnoreCase));
+        return profile != null && !IsDown(profile, state);
+    }
+
+    internal static string ApiBindingKey(string provider)
+    {
+        string? api = ProviderApiUrl(provider);
+        if (api != null)
+        {
+            var res = Resolve(api, provider);
+            if (!string.IsNullOrEmpty(res.BindingKey))
+                return res.BindingKey;
+        }
+        return ProviderBindingKey(provider);
+    }
+
+    static string ProviderBindingKey(string provider)
+        => MatchProviderRule(provider) != null || StateStore.State.smart.providerAffinity ? ProviderKey(provider) : "";
+
+    internal static string? CurrentApiExit(string provider)
+    {
+        string? api = ProviderApiUrl(provider);
+        if (api == null)
+        {
+            var binding = StateStore.GetBinding(ProviderBindingKey(provider));
+            return binding?.activeOutboundId != null && IsHintUsable(binding.activeOutboundId) && !IsOnCooldown(binding, binding.activeOutboundId)
+                ? binding.activeOutboundId
+                : null;
+        }
+
+        RouteResolution res = Resolve(api, provider);
+
+        if (res.Mode is ResolvedMode.Direct or ResolvedMode.Bypass || string.IsNullOrEmpty(res.BindingKey))
+            return null;
+
+        if (res.Mode == ResolvedMode.Pinned)
+            return res.OutboundId;
+
+        var live = SmartRouterProxy.GetRoute(ExtractHost(api), res.BindingKey, null, TimeSpan.Zero);
+        return live?.OutboundId ?? res.OutboundId;
+    }
+
+    internal static RouteRule? DefaultRule(SingBoxState state)
+        => state.routes.FirstOrDefault(r => r.enabled && r.matchType == "default");
+
+    internal static RouteRule? RuleForBindingKey(string key, SingBoxState state)
+    {
+        if (IsProviderKey(key))
+        {
+            string name = key["provider:".Length..].Trim();
+            return state.routes.FirstOrDefault(r =>
+                    r.enabled &&
+                    r.matchType == "provider" &&
+                    string.Equals(r.pattern?.Trim(), name, StringComparison.OrdinalIgnoreCase))
+                ?? DefaultRule(state);
+        }
+
+        return MatchRule(state.routes, $"https://{key}/", key, null);
+    }
+
+    static bool IsStale(DomainBinding binding, SingBoxState state)
+    {
+        return !binding.pinnedManually &&
+            state.smart.reprobeIntervalMinutes > 0 &&
+            binding.lastProbedAt.HasValue &&
+            binding.lastProbedAt.Value.AddMinutes(state.smart.reprobeIntervalMinutes) < DateTimeOffset.UtcNow;
+    }
+
+    static RouteResolution ResolveSmartCached(string domain, string bindingKey, RouteRule? rule, SingBoxState state, string url)
     {
         var binding = StateStore.GetBinding(bindingKey);
-        if (binding != null && !string.IsNullOrWhiteSpace(binding.activeOutboundId))
+        if (binding != null && !string.IsNullOrWhiteSpace(binding.activeOutboundId) &&
+            IsCandidateAllowed(binding.activeOutboundId, state, rule) &&
+            !IsOnCooldown(binding, binding.activeOutboundId))
         {
-            if (IsCandidateAllowed(binding.activeOutboundId, state, rule) &&
-                !IsOnCooldown(binding, binding.activeOutboundId))
-            {
-                bool stale = !binding.pinnedManually &&
-                    state.smart.reprobeIntervalMinutes > 0 &&
-                    binding.lastProbedAt.HasValue &&
-                    binding.lastProbedAt.Value.AddMinutes(state.smart.reprobeIntervalMinutes) < DateTimeOffset.UtcNow;
+            if (IsStale(binding, state))
+                ScheduleRefresh(bindingKey, ProbeUrlFor(bindingKey, binding, url), rule);
 
-                if (!stale)
-                    return new RouteResolution(ResolvedMode.Smart, binding.activeOutboundId, rule, domain, bindingKey);
-            }
+            return new RouteResolution(ResolvedMode.Smart, binding.activeOutboundId, rule, domain, bindingKey);
         }
 
         return new RouteResolution(ResolvedMode.Smart, null, rule, domain, bindingKey);
+    }
+
+    static void ScheduleRefresh(string bindingKey, string url, RouteRule? rule, bool force = false)
+    {
+        if (!_refreshing.TryAdd(bindingKey, 0))
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var state = StateStore.SnapshotState();
+                var existing = StateStore.GetBinding(bindingKey);
+                if (existing == null || (!force && !IsStale(existing, state)))
+                    return;
+
+                string probeUrl = NormalizeProbeUrl(url, ExtractHost(url));
+                int timeoutMs = Math.Clamp(state.smart.probeTimeoutMs, 1000, 30000);
+                using var cts = new CancellationTokenSource(timeoutMs);
+                RawProbeResult[] results = await Task.WhenAll(GetCandidates(state, rule)
+                    .Select(id => ProbeSingleAsync(id, probeUrl, state.smart, timeoutMs, cts.Token))).ConfigureAwait(false);
+                MergeBackgroundConsensus(bindingKey, probeUrl, state, rule, results.ToList());
+            }
+            catch { }
+            finally
+            {
+                _refreshing.TryRemove(bindingKey, out _);
+            }
+        });
+    }
+
+    static string NormalizeProbeUrl(string probeUrl, string domain)
+    {
+        return probeUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            probeUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? probeUrl
+            : $"https://{domain}/";
     }
 
     public static async Task<DomainBinding> EnsureSelectedAsync(
@@ -133,29 +295,29 @@ internal static class SmartDomainRouter
         RouteRule? rule = null,
         bool forceReprobe = false,
         bool waitAll = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? bindingKey = null)
     {
         string domain = ExtractHost(url);
         if (string.IsNullOrEmpty(domain))
             throw new ArgumentException("invalid url", nameof(url));
 
-        string bindingKey = GetBindingKey(domain, rule);
+        bindingKey = string.IsNullOrWhiteSpace(bindingKey) ? GetBindingKey(domain, rule) : bindingKey.Trim().ToLowerInvariant();
         var state = StateStore.SnapshotState();
         var existing = StateStore.GetBinding(bindingKey);
+
+        if (IsProviderKey(bindingKey))
+        {
+            url = ProbeUrlFor(bindingKey, existing, url);
+            domain = ExtractHost(url);
+        }
 
         if (!forceReprobe && existing != null && !string.IsNullOrWhiteSpace(existing.activeOutboundId))
         {
             if (IsCandidateAllowed(existing.activeOutboundId, state, rule) &&
-                !IsOnCooldown(existing, existing.activeOutboundId))
-            {
-                bool stale = !existing.pinnedManually &&
-                    state.smart.reprobeIntervalMinutes > 0 &&
-                    existing.lastProbedAt.HasValue &&
-                    existing.lastProbedAt.Value.AddMinutes(state.smart.reprobeIntervalMinutes) < DateTimeOffset.UtcNow;
-
-                if (!stale)
-                    return existing;
-            }
+                !IsOnCooldown(existing, existing.activeOutboundId) &&
+                !IsStale(existing, state))
+                return existing;
         }
 
         SemaphoreSlim sem = _domainLocks.GetOrAdd(bindingKey, _ => new SemaphoreSlim(1, 1));
@@ -167,16 +329,9 @@ internal static class SmartDomainRouter
 
             if (!forceReprobe && existing != null && !string.IsNullOrWhiteSpace(existing.activeOutboundId) &&
                 IsCandidateAllowed(existing.activeOutboundId, state, rule) &&
-                !IsOnCooldown(existing, existing.activeOutboundId))
-            {
-                bool stale = !existing.pinnedManually &&
-                    state.smart.reprobeIntervalMinutes > 0 &&
-                    existing.lastProbedAt.HasValue &&
-                    existing.lastProbedAt.Value.AddMinutes(state.smart.reprobeIntervalMinutes) < DateTimeOffset.UtcNow;
-
-                if (!stale)
-                    return existing;
-            }
+                !IsOnCooldown(existing, existing.activeOutboundId) &&
+                !IsStale(existing, state))
+                return existing;
 
             return await ProbeAllUnlockedAsync(bindingKey, domain, url, state, rule, existing, waitAll, ct).ConfigureAwait(false);
         }
@@ -207,10 +362,7 @@ internal static class SmartDomainRouter
         int directGraceMs = Math.Clamp(state.smart.directGraceMs, 0, 2000);
         int notFoundGraceMs = Math.Clamp(state.smart.notFoundGraceMs, 0, 3000);
 
-        string normalizedUrl = probeUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            probeUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? probeUrl
-            : $"https://{domain}/";
+        string normalizedUrl = NormalizeProbeUrl(probeUrl, domain);
 
         var probeCts = waitAll
             ? CancellationTokenSource.CreateLinkedTokenSource(ct)
@@ -226,7 +378,7 @@ internal static class SmartDomainRouter
             try
             {
                 RawProbeResult[] all = await Task.WhenAll(pending).ConfigureAwait(false);
-                return PersistConsensus(bindingKey, normalizedUrl, state, previous, all.ToList(), isFinal: true, clearCooldowns: true);
+                return PersistConsensus(bindingKey, normalizedUrl, state, rule, all.ToList(), isFinal: true, clearCooldowns: true, sticky: false);
             }
             finally
             {
@@ -292,7 +444,7 @@ internal static class SmartDomainRouter
             }
         }
 
-        var fastBinding = PersistConsensus(bindingKey, normalizedUrl, state, previous, completed, isFinal: pending.Count == 0, clearCooldowns: false);
+        var fastBinding = PersistConsensus(bindingKey, normalizedUrl, state, rule, completed, isFinal: pending.Count == 0, clearCooldowns: false, sticky: true);
 
         if (pending.Count > 0)
         {
@@ -306,7 +458,7 @@ internal static class SmartDomainRouter
                     var full = new List<RawProbeResult>(initialSnapshot.Count + rest.Length);
                     full.AddRange(initialSnapshot);
                     full.AddRange(rest);
-                    MergeBackgroundConsensus(bindingKey, normalizedUrl, state, full);
+                    MergeBackgroundConsensus(bindingKey, normalizedUrl, state, rule, full);
                 }
                 catch { }
                 finally
@@ -327,37 +479,48 @@ internal static class SmartDomainRouter
         string domain,
         string normalizedUrl,
         SingBoxState state,
-        DomainBinding? previous,
+        RouteRule? rule,
         List<RawProbeResult> results,
         bool isFinal,
-        bool clearCooldowns)
+        bool clearCooldowns,
+        bool sticky)
     {
         (List<string> available, List<ProbeOutcome> outcomes, string? selected) =
             FinalizeConsensus(state.smart, state.profiles, results);
 
-        var binding = previous ?? new DomainBinding { domain = domain };
-        binding.probes = outcomes;
-        binding.availableOutbounds = available;
-        binding.lastProbeUrl = normalizedUrl;
-        binding.lastProbedAt = DateTimeOffset.UtcNow;
-
-        if (clearCooldowns)
+        var binding = StateStore.UpdateBinding(domain, b =>
         {
-            binding.cooldowns.Clear();
-        }
-        else if (binding.cooldowns.Count > 0)
-        {
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            foreach (var expired in binding.cooldowns.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
-                binding.cooldowns.Remove(expired);
-        }
+            b.probes = outcomes;
+            b.availableOutbounds = available;
+            b.lastProbeUrl = normalizedUrl;
+            b.lastProbedAt = DateTimeOffset.UtcNow;
 
-        if (!binding.pinnedManually || string.IsNullOrWhiteSpace(binding.activeOutboundId))
-            binding.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(binding, id)) ?? selected;
+            if (clearCooldowns)
+            {
+                b.cooldowns.Clear();
+            }
+            else if (b.cooldowns.Count > 0)
+            {
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                foreach (var expired in b.cooldowns.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
+                    b.cooldowns.Remove(expired);
+            }
 
-        binding.lastError = binding.activeOutboundId == null ? "no working outbound found" : null;
+            if (!b.pinnedManually || string.IsNullOrWhiteSpace(b.activeOutboundId))
+            {
+                bool keep = sticky &&
+                    !string.IsNullOrWhiteSpace(b.activeOutboundId) &&
+                    available.Contains(b.activeOutboundId, StringComparer.OrdinalIgnoreCase) &&
+                    !IsOnCooldown(b, b.activeOutboundId);
 
-        StateStore.UpsertBinding(binding);
+                if (!keep)
+                    b.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(b, id)) ?? selected ?? FallbackOutbound(state, rule, b);
+            }
+
+            b.lastError = available.Count == 0 ? "no working outbound found" : null;
+            return true;
+        })!;
+
         SingBoxProcessManager.AppendLog(
             $"smart probe{(isFinal ? "" : " (fast)")} [{domain}]: active={binding.activeOutboundId ?? "none"}, available=[{string.Join(",", available)}]");
         return binding;
@@ -367,31 +530,49 @@ internal static class SmartDomainRouter
         string domain,
         string normalizedUrl,
         SingBoxState state,
+        RouteRule? rule,
         List<RawProbeResult> fullResults)
     {
         (List<string> available, List<ProbeOutcome> outcomes, string? selected) =
             FinalizeConsensus(state.smart, state.profiles, fullResults);
 
-        var current = StateStore.GetBinding(domain) ?? new DomainBinding { domain = domain };
-        current.probes = outcomes;
-        current.availableOutbounds = available;
-        current.lastProbeUrl = normalizedUrl;
-        current.lastProbedAt = DateTimeOffset.UtcNow;
-
-        if (!current.pinnedManually)
+        var current = StateStore.UpdateBinding(domain, b =>
         {
-            bool activeStillAvailable = !string.IsNullOrWhiteSpace(current.activeOutboundId) &&
-                available.Contains(current.activeOutboundId, StringComparer.OrdinalIgnoreCase) &&
-                !IsOnCooldown(current, current.activeOutboundId);
+            b.probes = outcomes;
+            b.availableOutbounds = available;
+            b.lastProbeUrl = normalizedUrl;
+            b.lastProbedAt = DateTimeOffset.UtcNow;
 
-            if (!activeStillAvailable)
-                current.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(current, id)) ?? selected;
-        }
+            if (!b.pinnedManually)
+            {
+                bool activeStillAvailable = !string.IsNullOrWhiteSpace(b.activeOutboundId) &&
+                    available.Contains(b.activeOutboundId, StringComparer.OrdinalIgnoreCase) &&
+                    !IsOnCooldown(b, b.activeOutboundId);
 
-        current.lastError = current.activeOutboundId == null ? "no working outbound found" : null;
-        StateStore.UpsertBinding(current);
+                if (!activeStillAvailable)
+                    b.activeOutboundId = available.FirstOrDefault(id => !IsOnCooldown(b, id)) ?? selected ?? FallbackOutbound(state, rule, b);
+            }
+
+            b.lastError = available.Count == 0 ? "no working outbound found" : null;
+            return true;
+        })!;
+
         SingBoxProcessManager.AppendLog(
             $"smart consensus [{domain}]: active={current.activeOutboundId ?? "none"}, available=[{string.Join(",", available)}]");
+    }
+
+    static string? FallbackOutbound(SingBoxState state, RouteRule? rule, DomainBinding binding)
+    {
+        if (!string.IsNullOrWhiteSpace(binding.activeOutboundId) &&
+            IsCandidateAllowed(binding.activeOutboundId, state, rule) &&
+            !IsOnCooldown(binding, binding.activeOutboundId))
+            return binding.activeOutboundId;
+
+        var profileMap = state.profiles.ToDictionary(p => p.id, p => p, StringComparer.OrdinalIgnoreCase);
+        return GetCandidates(state, rule)
+            .Where(id => !IsOnCooldown(binding, id))
+            .OrderBy(id => profileMap.TryGetValue(id, out var p) && p.lastPingMs.HasValue ? p.lastPingMs.Value : int.MaxValue)
+            .FirstOrDefault();
     }
 
     internal static (List<string> available, List<ProbeOutcome> outcomes, string? selected) FinalizeConsensus(
@@ -561,47 +742,81 @@ internal static class SmartDomainRouter
         }
     }
 
-    public static string? ReportFailure(string domain, string failedOutboundId, string reason, RouteRule? rule = null)
+    public static string? ReportFailure(string domain, string failedOutboundId, string reason, RouteRule? rule = null, TimeSpan? cooldown = null)
     {
         if (string.IsNullOrWhiteSpace(domain) || string.IsNullOrWhiteSpace(failedOutboundId))
             return null;
 
         string host = domain.Trim().ToLowerInvariant();
         var state = StateStore.SnapshotState();
-        var binding = StateStore.GetBinding(host) ?? new DomainBinding { domain = host };
+        rule ??= RuleForBindingKey(host, state);
 
-        binding.failCount++;
-        binding.lastError = $"{failedOutboundId}: {reason}";
+        bool switched = false;
+        bool unprobed = false;
+        string? previous = null;
 
-        if (binding.pinnedManually)
+        var binding = StateStore.UpdateBinding(host, b =>
         {
-            StateStore.UpsertBinding(binding);
+            b.failCount++;
+            b.lastError = $"{failedOutboundId}: {reason}";
+
+            if (b.pinnedManually)
+                return true;
+
+            DateTimeOffset until = DateTimeOffset.UtcNow + (cooldown ?? TimeSpan.FromSeconds(Math.Max(5, state.smart.cooldownSeconds)));
+            if (!b.cooldowns.TryGetValue(failedOutboundId, out DateTimeOffset current) || current < until)
+                b.cooldowns[failedOutboundId] = until;
+
+            previous = b.activeOutboundId;
+            if (!string.IsNullOrWhiteSpace(b.activeOutboundId) &&
+                !string.Equals(b.activeOutboundId, failedOutboundId, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string? next = b.availableOutbounds.FirstOrDefault(id =>
+                !string.Equals(id, failedOutboundId, StringComparison.OrdinalIgnoreCase) &&
+                IsCandidateAllowed(id, state, rule) &&
+                !IsOnCooldown(b, id));
+
+            if (next == null)
+            {
+                next = FallbackOutbound(state, rule, b);
+                if (string.Equals(next, failedOutboundId, StringComparison.OrdinalIgnoreCase))
+                    next = null;
+                unprobed = next != null;
+            }
+
+            b.activeOutboundId = next;
+            switched = true;
+            return true;
+        })!;
+
+        if (!switched)
             return binding.activeOutboundId;
-        }
 
-        int cooldownSec = Math.Max(5, state.smart.cooldownSeconds);
-        binding.cooldowns[failedOutboundId] = DateTimeOffset.UtcNow.AddSeconds(cooldownSec);
+        int closed = string.Equals(previous, failedOutboundId, StringComparison.OrdinalIgnoreCase)
+            ? SmartRouterProxy.CancelRelays(r => !r.Hinted &&
+                string.Equals(r.BindingKey, host, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.OutboundId, failedOutboundId, StringComparison.OrdinalIgnoreCase))
+            : 0;
 
-        string? next = binding.availableOutbounds.FirstOrDefault(id =>
-            !string.Equals(id, failedOutboundId, StringComparison.OrdinalIgnoreCase) &&
-            IsCandidateAllowed(id, state, rule) &&
-            !IsOnCooldown(binding, id));
+        SingBoxProcessManager.AppendLog(
+            $"smart failover [{host}]: {failedOutboundId} failed ({reason}) -> next={binding.activeOutboundId ?? "reprobe"}" +
+            (unprobed ? " (unprobed)" : "") +
+            (closed > 0 ? $", closed {closed} tunnel(s)" : ""));
 
-        binding.activeOutboundId = next;
-        StateStore.UpsertBinding(binding);
+        if (unprobed)
+            ScheduleRefresh(host, ProbeUrlFor(host, binding, binding.lastProbeUrl ?? $"https://{binding.domain}/"), rule, force: true);
 
-        SingBoxProcessManager.AppendLog($"smart failover [{host}]: {failedOutboundId} failed ({reason}) -> next={next ?? "reprobe"}");
-        return next;
+        return binding.activeOutboundId;
     }
 
-    public static int FailoverFromOutbound(string failedOutboundId, string reason)
+    public static int FailoverFromOutbound(string failedOutboundId, string reason, bool closeTunnels = true)
     {
         if (string.IsNullOrWhiteSpace(failedOutboundId))
             return 0;
 
         int affected = 0;
-        var bindings = StateStore.GetBindings();
-        foreach (var b in bindings)
+        foreach (var b in StateStore.GetBindings())
         {
             if (b.pinnedManually)
                 continue;
@@ -612,6 +827,14 @@ internal static class SmartDomainRouter
                 affected++;
             }
         }
+
+        if (closeTunnels)
+        {
+            int closed = SmartRouterProxy.CancelRelays(r => string.Equals(r.OutboundId, failedOutboundId, StringComparison.OrdinalIgnoreCase));
+            if (closed > 0)
+                SingBoxProcessManager.AppendLog($"keepalive: closed {closed} tunnel(s) through {failedOutboundId}");
+        }
+
         return affected;
     }
 
@@ -627,19 +850,153 @@ internal static class SmartDomainRouter
         }
     }
 
-    public static void ReportLiveResponse(string url, string? outboundId, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    static int CountDeny(string key, TimeSpan window)
     {
-        if (string.IsNullOrWhiteSpace(outboundId))
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return _denyCounters.AddOrUpdate(
+            key,
+            _ => (1, now),
+            (_, v) => now - v.since > window ? (1, now) : (v.count + 1, v.since)).count;
+    }
+
+    static bool IsActive(DomainBinding? binding, string outboundId)
+        => binding != null && !binding.pinnedManually &&
+            string.Equals(binding.activeOutboundId, outboundId, StringComparison.OrdinalIgnoreCase);
+
+    public static void ReportApiResponse(string bindingKey, string? outboundId, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    {
+        if (string.IsNullOrWhiteSpace(bindingKey) || string.IsNullOrWhiteSpace(outboundId))
             return;
 
-        string domain = ExtractHost(url);
-        if (string.IsNullOrEmpty(domain))
+        string counterKey = $"api|{bindingKey}|{outboundId}";
+        if (statusCode is >= 200 and < 300)
+        {
+            _denyCounters.TryRemove(counterKey, out _);
             return;
+        }
 
         var policy = StateStore.State.smart;
-        (ProbeClass cls, string? reason) = EvaluateResponse(policy, statusCode, headers);
-        if (cls == ProbeClass.Denied)
-            ReportFailure(domain, outboundId, reason ?? $"status {statusCode}");
+        string? reason = LiveBlockReason(policy, statusCode, headers);
+        if (reason == null || !IsActive(StateStore.GetBinding(bindingKey), outboundId))
+            return;
+
+        int threshold = Math.Clamp(policy.apiDenyThreshold, 1, 100);
+        int count = CountDeny(counterKey, TimeSpan.FromSeconds(Math.Clamp(policy.apiDenyWindowSeconds, 5, 3600)));
+        if (count < threshold)
+            return;
+
+        _denyCounters.TryRemove(counterKey, out _);
+        ReportFailure(bindingKey, outboundId, $"live {reason} ({count}x)");
+    }
+
+    static string? LiveBlockReason(SmartRoutingPolicy policy, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    {
+        var list = headers as IList<KeyValuePair<string, IEnumerable<string>>> ?? headers.ToList();
+        (ProbeClass cls, string? reason) = EvaluateResponse(policy, statusCode, list);
+        if (cls != ProbeClass.Denied)
+            return null;
+
+        bool byHeader = reason != null && reason.StartsWith("denied header", StringComparison.Ordinal);
+        if (!byHeader && statusCode == 429 && list.Any(h => string.Equals(h.Key, "Retry-After", StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        return statusCode < 500 || byHeader ? reason ?? $"status {statusCode}" : null;
+    }
+
+    public static void ReportStreamResponse(string apiKey, string? exit, int statusCode, IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(exit))
+            return;
+
+        string counterKey = $"stream|{apiKey}|{exit}";
+        if (statusCode is >= 200 and < 300)
+        {
+            _denyCounters.TryRemove(counterKey, out _);
+            return;
+        }
+
+        var policy = StateStore.State.smart;
+        string? reason = LiveBlockReason(policy, statusCode, headers);
+        if (reason == null || !IsActive(StateStore.GetBinding(apiKey), exit))
+            return;
+
+        if (_streamSuppressedUntil.TryGetValue(apiKey, out DateTimeOffset until) && until > DateTimeOffset.UtcNow)
+            return;
+
+        int threshold = Math.Clamp(policy.streamDenyThreshold, 1, 100);
+        int count = CountDeny(counterKey, TimeSpan.FromSeconds(Math.Clamp(policy.streamDenyWindowSeconds, 5, 3600)));
+        if (count < threshold)
+            return;
+
+        _denyCounters.TryRemove(counterKey, out _);
+        if (!_streamVerifying.TryAdd(apiKey, 0))
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try { await HandleStreamDenyAsync(apiKey, exit, reason, count).ConfigureAwait(false); }
+            catch { }
+            finally { _streamVerifying.TryRemove(apiKey, out _); }
+        });
+    }
+
+    static async Task HandleStreamDenyAsync(string apiKey, string exit, string reason, int count)
+    {
+        var state = StateStore.SnapshotState();
+        var binding = StateStore.GetBinding(apiKey);
+        if (!IsActive(binding, exit))
+            return;
+
+        string probeUrl = ProbeUrlFor(apiKey, binding, binding!.lastProbeUrl ?? "");
+        if (probeUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            int timeoutMs = Math.Clamp(state.smart.probeTimeoutMs, 1000, 30000);
+            using var cts = new CancellationTokenSource(timeoutMs);
+            RawProbeResult check = await ProbeSingleAsync(exit, probeUrl, state.smart, timeoutMs, cts.Token).ConfigureAwait(false);
+            if (check.Class is ProbeClass.Denied or ProbeClass.Failed)
+            {
+                ReportFailure(apiKey, exit, $"stream {reason} ({count}x), api check via {exit}: {check.Reason ?? check.Class.ToString()}");
+                return;
+            }
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        var memory = TimeSpan.FromMinutes(Math.Clamp(state.smart.streamDenyMemoryMinutes, 1, 1440));
+        var history = _streamDenyExits.GetOrAdd(apiKey, _ => new List<(string exit, DateTimeOffset at)>());
+        List<string> others;
+        lock (history)
+        {
+            history.RemoveAll(h => now - h.at > memory);
+            others = history
+                .Where(h => !string.Equals(h.exit, exit, StringComparison.OrdinalIgnoreCase))
+                .Select(h => h.exit)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (others.Count == 0)
+                history.Add((exit, now));
+            else
+                history.Clear();
+        }
+
+        if (others.Count > 0)
+        {
+            _streamSuppressedUntil[apiKey] = now + memory;
+            SingBoxProcessManager.AppendLog(
+                $"smart stream [{apiKey}]: {reason} via {exit} and {string.Join(",", others)} within {memory.TotalMinutes:0} min, deny is exit-independent, not switching");
+            return;
+        }
+
+        var strikes = _streamPenalty.AddOrUpdate(
+            $"{apiKey}|{exit}",
+            _ => (1, now),
+            (_, v) => now - v.last > TimeSpan.FromHours(24) ? (1, now) : (Math.Min(v.strikes + 1, 16), now)).strikes;
+
+        double baseSec = Math.Max(300, state.smart.cooldownSeconds);
+        double maxSec = Math.Clamp(state.smart.streamPenaltyMaxMinutes, 5, 10080) * 60.0;
+        var penalty = TimeSpan.FromSeconds(Math.Min(maxSec, baseSec * Math.Pow(2, strikes - 1)));
+
+        ReportFailure(apiKey, exit, $"stream {reason} ({count}x), api ok, penalty {penalty.TotalMinutes:0} min", cooldown: penalty);
     }
 
     public static async Task<object> TestProfileAsync(string profileId, string? testUrl = null, CancellationToken ct = default)
@@ -714,10 +1071,18 @@ internal static class SmartDomainRouter
             profiles = profiles.Where(p => poolSet.Contains(p.id));
         }
 
-        foreach (var p in profiles.OrderBy(p => p.priority).ThenBy(p => p.id, StringComparer.OrdinalIgnoreCase))
+        var ordered = profiles.OrderBy(p => p.priority).ThenBy(p => p.id, StringComparer.OrdinalIgnoreCase).ToList();
+        var healthy = ordered.Where(p => !IsDown(p, state)).ToList();
+        foreach (var p in healthy.Count > 0 ? healthy : ordered)
             list.Add(p.id);
 
         return list;
+    }
+
+    static bool IsDown(VpnProfile profile, SingBoxState state)
+    {
+        var ka = state.keepalive;
+        return ka != null && ka.enable && profile.consecutiveFailures >= Math.Max(1, ka.failThreshold);
     }
 
     static bool IsCandidateAllowed(string outboundId, SingBoxState state, RouteRule? rule)
@@ -729,7 +1094,11 @@ internal static class SmartDomainRouter
             !rule.smartPool.Contains(outboundId, StringComparer.OrdinalIgnoreCase))
             return false;
 
-        return state.profiles.Any(p => p.enabled && string.Equals(p.id, outboundId, StringComparison.OrdinalIgnoreCase));
+        var profile = state.profiles.FirstOrDefault(p => p.enabled && string.Equals(p.id, outboundId, StringComparison.OrdinalIgnoreCase));
+        if (profile == null)
+            return false;
+
+        return !IsDown(profile, state) || state.profiles.All(p => !p.enabled || IsDown(p, state));
     }
 
     static bool IsOnCooldown(DomainBinding binding, string outboundId)
