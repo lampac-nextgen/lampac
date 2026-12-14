@@ -40,16 +40,112 @@ public class Chromium : PlaywrightBase, IDisposable
 
     static bool shutdown = false;
 
+    static volatile bool _sleeping = false;
+
+    static readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+
+    static int _activePages = 0;
+
+    static long _lastActivityUtcTicks = DateTimeOffset.UtcNow.Ticks;
+
     public static PlaywrightStatus Status { get; private set; } = PlaywrightStatus.disabled;
 
+    public static bool IsSleeping => _sleeping;
+
+    public static bool IsRunning => browser != null && !_sleeping;
+
+    public static int ActivePages => Math.Max(0, Volatile.Read(ref _activePages));
+
+    public static DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref _lastActivityUtcTicks), TimeSpan.Zero);
+
     public static int ContextsCount => browser?.Contexts?.Count ?? 0;
+
+    public static async Task<bool> EnsureStartedAsync()
+    {
+        if (shutdown || !CoreInit.conf.chromium.enable)
+            return false;
+
+        if (browser != null && !_sleeping)
+            return true;
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (shutdown || !CoreInit.conf.chromium.enable)
+                return false;
+
+            if (browser != null && !_sleeping)
+                return true;
+
+            _sleeping = false;
+            await CreateAsync().ConfigureAwait(false);
+            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+            return browser != null;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    public static async Task<bool> SleepAsync(bool force = false)
+    {
+        if (shutdown || !CoreInit.conf.chromium.enable)
+            return false;
+
+        if (!force && ActivePages > 0)
+            return false;
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (shutdown || !CoreInit.conf.chromium.enable)
+                return false;
+
+            if (!force && ActivePages > 0)
+                return false;
+
+            if (_sleeping && browser == null && playwright == null)
+                return true;
+
+            _sleeping = true;
+            if (Status == PlaywrightStatus.disabled)
+                Status = CoreInit.conf.chromium.Headless ? PlaywrightStatus.headless : PlaywrightStatus.NoHeadless;
+
+            keepopen_context = null;
+            pages_keepopen?.Clear();
+
+            var oldBrowser = browser;
+            var oldPlaywright = playwright;
+            browser = null;
+            playwright = null;
+
+            if (oldBrowser != null)
+            {
+                try { await oldBrowser.CloseAsync().ConfigureAwait(false); } catch { }
+                try { await oldBrowser.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+
+            if (oldPlaywright != null)
+            {
+                try { oldPlaywright.Dispose(); } catch { }
+            }
+
+            Console.WriteLine("Chromium: EcoMode sleep");
+            return true;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
 
     async public static Task CreateAsync()
     {
         try
         {
             var init = CoreInit.conf.chromium;
-            if (!init.enable || browser != null || shutdown)
+            if (!init.enable || browser != null || shutdown || _sleeping)
                 return;
 
             string executablePath = init.executablePath;
@@ -175,7 +271,7 @@ public class Chromium : PlaywrightBase, IDisposable
     #region CronCloseLifetimeContext
     async static void CronCloseLifetimeContext(object state)
     {
-        if (!CoreInit.conf.chromium.enable || Status == PlaywrightStatus.disabled)
+        if (!CoreInit.conf.chromium.enable || Status == PlaywrightStatus.disabled || _sleeping || browser == null)
             return;
 
         if (Interlocked.Exchange(ref _cronCloseLifetimeWork, 1) == 1)
@@ -240,7 +336,7 @@ public class Chromium : PlaywrightBase, IDisposable
     #region CronBrowserDisconnected
     async static void CronBrowserDisconnected(object state)
     {
-        if (!CoreInit.conf.chromium.enable)
+        if (!CoreInit.conf.chromium.enable || _sleeping)
             return;
 
         if (Interlocked.Exchange(ref _cronBrowserDisconnectedWork, 1) == 1)
@@ -249,7 +345,7 @@ public class Chromium : PlaywrightBase, IDisposable
         try
         {
             stats_ping = (DateTime.Now, 1, null);
-            if (shutdown)
+            if (shutdown || _sleeping)
                 return;
 
             stats_ping = (DateTime.Now, 2, null);
@@ -370,13 +466,23 @@ public class Chromium : PlaywrightBase, IDisposable
 
     KeepopenPage keepopen_page { get; set; }
 
+    bool _countedActive;
+
 
     async public Task<IPage> NewPageAsync(string plugin, IReadOnlyDictionary<string, string> headers = null, (string ip, string username, string password) proxy = default, bool keepopen = true, bool imitationHuman = false, bool deferredDispose = false)
     {
         try
         {
+            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+
+            if (browser == null && _sleeping && !shutdown && CoreInit.conf.chromium.enable)
+                await EnsureStartedAsync().ConfigureAwait(false);
+
             if (browser == null)
                 return null;
+
+            Interlocked.Increment(ref _activePages);
+            _countedActive = true;
 
             this.imitationHuman = imitationHuman;
             this.deferredDispose = deferredDispose;
@@ -485,7 +591,15 @@ public class Chromium : PlaywrightBase, IDisposable
                 return page;
             }
         }
-        catch { return null; }
+        catch
+        {
+            if (_countedActive)
+            {
+                _countedActive = false;
+                Interlocked.Decrement(ref _activePages);
+            }
+            return null;
+        }
     }
 
 
@@ -560,6 +674,12 @@ public class Chromium : PlaywrightBase, IDisposable
 
     public void Dispose()
     {
+        if (_countedActive)
+        {
+            _countedActive = false;
+            Interlocked.Decrement(ref _activePages);
+        }
+
         if (browser == null || page == null || CoreInit.conf.chromium.DEV)
             return;
 

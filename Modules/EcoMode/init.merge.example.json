@@ -1,0 +1,16 @@
+{
+  "EcoMode": {
+    "enable": true,
+    "idleMinutes": 15,
+    "chromiumIdleMinutes": 10,
+    "firefoxIdleMinutes": 10,
+    "torrServerIdleMinutes": 15,
+    "wakeTorrServerOnEcho": false,
+    "sleepOnStartup": false,
+    "startupGraceSeconds": 20,
+    "compactCacheOnSleep": true,
+    "compactCachePercent": 0.75,
+    "aggressiveGcOnSleep": true,
+    "checkIntervalSeconds": 30
+  }
+}

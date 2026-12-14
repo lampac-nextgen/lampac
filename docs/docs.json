@@ -259,6 +259,7 @@
                   "modules/database-editor",
                   "modules/weblog",
                   "modules/telemetry",
+                  "modules/eco-mode",
                   "modules/log-user-request"
                 ]
               },

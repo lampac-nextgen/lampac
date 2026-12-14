@@ -95,4 +95,6 @@ public class EventListener
     public static Action<EventNwsMessage> NwsMessage;
 
     public static Action<EventNwsDisconnected> NwsDisconnected;
+
+    public static Func<EventEcoMode, Task> EcoMode;
 }

@@ -22,16 +22,112 @@ public class Firefox : PlaywrightBase, IDisposable
 
     static bool shutdown = false;
 
+    static volatile bool _sleeping = false;
+
+    static readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+
+    static int _activePages = 0;
+
+    static long _lastActivityUtcTicks = DateTimeOffset.UtcNow.Ticks;
+
     public static PlaywrightStatus Status { get; private set; } = PlaywrightStatus.disabled;
 
+    public static bool IsSleeping => _sleeping;
+
+    public static bool IsRunning => browser != null && !_sleeping;
+
+    public static int ActivePages => Math.Max(0, Volatile.Read(ref _activePages));
+
+    public static DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref _lastActivityUtcTicks), TimeSpan.Zero);
+
     public static int ContextsCount => browser?.Contexts?.Count ?? 0;
+
+    public static async Task<bool> EnsureStartedAsync()
+    {
+        if (shutdown || !CoreInit.conf.firefox.enable)
+            return false;
+
+        if (browser != null && !_sleeping)
+            return true;
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (shutdown || !CoreInit.conf.firefox.enable)
+                return false;
+
+            if (browser != null && !_sleeping)
+                return true;
+
+            _sleeping = false;
+            await CreateAsync().ConfigureAwait(false);
+            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+            return browser != null;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
+
+    public static async Task<bool> SleepAsync(bool force = false)
+    {
+        if (shutdown || !CoreInit.conf.firefox.enable)
+            return false;
+
+        if (!force && ActivePages > 0)
+            return false;
+
+        await _lifecycleLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (shutdown || !CoreInit.conf.firefox.enable)
+                return false;
+
+            if (!force && ActivePages > 0)
+                return false;
+
+            if (_sleeping && browser == null && playwright == null)
+                return true;
+
+            _sleeping = true;
+            if (Status == PlaywrightStatus.disabled)
+                Status = CoreInit.conf.firefox.Headless ? PlaywrightStatus.headless : PlaywrightStatus.NoHeadless;
+
+            pages_keepopen?.Clear();
+
+            var oldBrowser = browser;
+            var oldPlaywright = playwright;
+            browser = null;
+            playwright = null;
+
+            if (oldBrowser != null)
+            {
+                try { oldBrowser.Disconnected -= Browser_Disconnected; } catch { }
+                try { await oldBrowser.CloseAsync().ConfigureAwait(false); } catch { }
+                try { await oldBrowser.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+
+            if (oldPlaywright != null)
+            {
+                try { oldPlaywright.Dispose(); } catch { }
+            }
+
+            Console.WriteLine("Firefox: EcoMode sleep");
+            return true;
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
+    }
 
     async public static Task CreateAsync()
     {
         try
         {
             var init = CoreInit.conf.firefox;
-            if (!init.enable || browser != null || shutdown)
+            if (!init.enable || browser != null || shutdown || _sleeping)
                 return;
 
             string executablePath = init.executablePath;
@@ -125,6 +221,9 @@ public class Firefox : PlaywrightBase, IDisposable
 
     async private static void Browser_Disconnected(object sender, IBrowser e)
     {
+        if (_sleeping || shutdown)
+            return;
+
         Status = PlaywrightStatus.disabled;
         browser.Disconnected -= Browser_Disconnected;
         Console.WriteLine("Firefox: Browser_Disconnected");
@@ -174,7 +273,7 @@ public class Firefox : PlaywrightBase, IDisposable
     #region CronCloseLifetimeContext
     async static void CronCloseLifetimeContext(object state)
     {
-        if (!CoreInit.conf.firefox.enable || Status == PlaywrightStatus.disabled)
+        if (!CoreInit.conf.firefox.enable || Status == PlaywrightStatus.disabled || _sleeping || browser == null)
             return;
 
         if (Interlocked.Exchange(ref _cronCloseLifetimeWork, 1) == 1)
@@ -225,13 +324,23 @@ public class Firefox : PlaywrightBase, IDisposable
 
     KeepopenPage keepopen_page { get; set; }
 
+    bool _countedActive;
+
 
     async public Task<IPage> NewPageAsync(string plugin, IReadOnlyDictionary<string, string> headers = null, (string ip, string username, string password) proxy = default, bool keepopen = true)
     {
         try
         {
+            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTimeOffset.UtcNow.Ticks);
+
+            if (browser == null && _sleeping && !shutdown && CoreInit.conf.firefox.enable)
+                await EnsureStartedAsync().ConfigureAwait(false);
+
             if (browser == null)
                 return null;
+
+            Interlocked.Increment(ref _activePages);
+            _countedActive = true;
 
             if (proxy != default)
             {
@@ -327,7 +436,15 @@ public class Firefox : PlaywrightBase, IDisposable
             page.RequestFailed += Page_RequestFailed;
             return page;
         }
-        catch { return null; }
+        catch
+        {
+            if (_countedActive)
+            {
+                _countedActive = false;
+                Interlocked.Decrement(ref _activePages);
+            }
+            return null;
+        }
     }
 
 
@@ -373,6 +490,12 @@ public class Firefox : PlaywrightBase, IDisposable
 
     public void Dispose()
     {
+        if (_countedActive)
+        {
+            _countedActive = false;
+            Interlocked.Decrement(ref _activePages);
+        }
+
         if (browser == null || CoreInit.conf.firefox.DEV)
             return;
 

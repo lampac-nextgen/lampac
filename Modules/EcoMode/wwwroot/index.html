@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lampac · EcoMode</title>
+  <link rel="stylesheet" href="/ecomode/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="eco-dot"></span>
+      <h1>Lampac EcoMode</h1>
+      <span class="badge" id="eco-state">Загрузка…</span>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btn-refresh">Обновить</button>
+      <button class="btn" id="btn-gc">Сжать кэш + GC</button>
+      <button class="btn btn-warn" id="btn-sleep-all">Усыпить всё</button>
+      <button class="btn btn-primary" id="btn-wake-all">Разбудить всё</button>
+      <a class="btn" href="/adminpanel">AdminPanel</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="metrics" id="metrics-grid"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Подсистемы</h2>
+        <span class="muted" id="idle-summary"></span>
+      </div>
+      <div class="cards" id="subsystems-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Конфигурация (`init.conf → EcoMode`)</h2>
+      </div>
+      <div class="cfg-grid" id="cfg-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Журнал событий</h2>
+      </div>
+      <pre class="logs" id="logs-box"></pre>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <script src="/ecomode/app.js"></script>
+</body>
+</html>

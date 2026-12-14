@@ -68,6 +68,8 @@ public class TorrServerController : BaseController
     [Route("ts/static/js/{suffix}")]
     async public Task<ActionResult> Main()
     {
+        await ModInit.EnsureRunningAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+        ModInit.BeginRequest();
         string html = null;
         string pathRequest = Regex.Replace(HttpContext.Request.Path.Value, "^/ts", "");
 
@@ -84,6 +86,10 @@ public class TorrServerController : BaseController
         catch (System.Exception ex)
         {
             Serilog.Log.Error(ex, "{Class} {CatchId}", "TorrServerController", "id_gqd64vu0");
+        }
+        finally
+        {
+            ModInit.EndRequest();
         }
 
         if (html == null)
@@ -178,6 +184,32 @@ public class TorrServerController : BaseController
             HttpContext.Response.StatusCode = 404;
             return;
         }
+
+        bool isEcho = absPath.Equals("/echo", StringComparison.OrdinalIgnoreCase)
+            || absPath.Equals("/gst/echo", StringComparison.OrdinalIgnoreCase);
+
+        if (isEcho && ModInit.IsSleeping && !ModInit.WakeOnEcho)
+        {
+            HttpContext.Response.StatusCode = StatusCodes.Status200OK;
+            HttpContext.Response.ContentType = "text/plain; charset=utf-8";
+            await HttpContext.Response.WriteAsync(ModInit.CachedEcho, HttpContext.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+
+        await ModInit.EnsureRunningAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+        ModInit.BeginRequest();
+        try
+        {
+            await ProxyTorApiAsync(servUri, absPath, isEcho, user).ConfigureAwait(false);
+        }
+        finally
+        {
+            ModInit.EndRequest();
+        }
+    }
+
+    async Task ProxyTorApiAsync(string servUri, string absPath, bool isEcho, AccsUser user)
+    {
 
         using (var ctsHttp = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted))
         {
@@ -275,6 +307,16 @@ public class TorrServerController : BaseController
         var request = CreateProxyHttpRequest(HttpContext, new Uri(servUri));
 
         var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, HttpContext.RequestAborted).ConfigureAwait(false);
+        if (isEcho && response.StatusCode == HttpStatusCode.OK)
+        {
+            string echoBody = await response.Content.ReadAsStringAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(echoBody))
+                ModInit.CachedEcho = echoBody;
+            HttpContext.Response.StatusCode = StatusCodes.Status200OK;
+            HttpContext.Response.ContentType = response.Content?.Headers.ContentType?.ToString() ?? "text/plain; charset=utf-8";
+            await HttpContext.Response.WriteAsync(echoBody, HttpContext.RequestAborted).ConfigureAwait(false);
+            return;
+        }
         string mediaType = response.Content?.Headers.ContentType?.MediaType;
         if (HttpMethods.IsGet(Request.Method) && response.StatusCode == HttpStatusCode.OK
             && (mediaType == "application/vnd.apple.mpegurl" || mediaType == "application/x-mpegurl"
