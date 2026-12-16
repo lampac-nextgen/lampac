@@ -1,13 +1,16 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Shared;
 using Shared.Models.Base;
 using System;
+using System.IO;
 using System.Net;
 using System.Linq;
 using System.Xml.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lift;
@@ -29,7 +32,7 @@ public static class DashProxy
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            AllowAutoRedirect = true,
+            AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(15),
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         };
@@ -103,27 +106,71 @@ public static class DashProxy
             request.Headers.TryAddWithoutValidation(header.Key, header.Value);
     }
 
-    public static Task<HttpResponseMessage> Send(HttpRequestMessage request)
+    /// <summary>
+    /// GET к CDN. Редиректы проходятся вручную: каждый адрес обязан пройти Allowed,
+    /// иначе анонимный клиент получил бы ответ постороннего хоста.
+    /// </summary>
+    public static async Task<HttpResponseMessage> Send(string url, ModuleConf init, string range, CancellationToken ct)
     {
-        return client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-    }
-
-    public static async Task<string> FetchString(string url, ModuleConf init)
-    {
-        if (!Allowed(url))
-            return null;
-
-        try
+        for (int hop = 0; hop < 5 && Allowed(url); hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             AddHeaders(request, init);
 
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            if (!string.IsNullOrEmpty(range))
+                request.Headers.TryAddWithoutValidation("Range", range);
 
-            if (!response.IsSuccessStatusCode)
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+
+            if (response.Headers.Location == null || (int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
+                return response;
+
+            using (response)
+            {
+                var next = new Uri(new Uri(url), response.Headers.Location);
+
+                // как и встроенный обработчик редиректов, с https на http не переходим
+                if (next.Scheme != Uri.UriSchemeHttps && url.StartsWith("https:", StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                url = next.AbsoluteUri;
+            }
+        }
+
+        return null;
+    }
+
+    public static async Task<string> FetchString(string url, ModuleConf init, CancellationToken ct = default)
+    {
+        try
+        {
+            using var response = await Send(url, init, null, ct);
+
+            if (response == null || !response.IsSuccessStatusCode)
                 return null;
 
-            return await response.Content.ReadAsStringAsync();
+            // манифест целиком читается в память: предел тот же, что у /proxy-dash
+            int max = CoreInit.conf.serverproxy.maxlength_m3u;
+            if (response.Content.Headers.ContentLength > max)
+                return null;
+
+            using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var ms = new MemoryStream();
+            var buffer = new byte[81920];
+            int read;
+
+            while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+            {
+                if (ms.Length + read > max)
+                    return null;
+
+                ms.Write(buffer, 0, read);
+            }
+
+            // StreamReader снимает BOM, с которым XDocument.Parse не разбирает манифест
+            ms.Position = 0;
+            using var reader = new StreamReader(ms, Encoding.UTF8);
+            return reader.ReadToEnd();
         }
         catch
         {
@@ -184,7 +231,7 @@ public static class DashProxy
 
         bool replaced = false;
 
-        string result = Regex.Replace(mpd, @"<BaseURL>\s*(.*?)\s*</BaseURL>", match =>
+        string result = Regex.Replace(mpd, @"<BaseURL>([^<]*)</BaseURL>", match =>
         {
             string raw = WebUtility.HtmlDecode(match.Groups[1].Value.Trim());
 
@@ -206,7 +253,7 @@ public static class DashProxy
 
             replaced = true;
             return $"<BaseURL>{proxyBase}{Token(absolute)}/</BaseURL>";
-        }, RegexOptions.Singleline);
+        });
 
         if (replaced)
             return result;
@@ -233,6 +280,9 @@ public class LiftDashController : Controller
         Response.Headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS";
         Response.Headers["Access-Control-Allow-Headers"] = "Range, Content-Type";
         Response.Headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges";
+
+        // ответ CDN отдаётся с адреса Lampac: как страница он открывается без скриптов и cookie
+        Response.Headers.ContentSecurityPolicy = "sandbox";
     }
 
     string ProxyBase => $"{Request.Scheme}://{Request.Host}{DashProxy.Prefix}";
@@ -249,7 +299,10 @@ public class LiftDashController : Controller
         if (!DashProxy.Allowed(mpdUrl))
             return NotFound();
 
-        string mpd = await DashProxy.FetchString(mpdUrl, ModInit.conf);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+
+        string mpd = await DashProxy.FetchString(mpdUrl, ModInit.conf, cts.Token);
 
         if (string.IsNullOrWhiteSpace(mpd))
             return StatusCode(502);
@@ -290,13 +343,13 @@ public class LiftDashController : Controller
 
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, target);
-            DashProxy.AddHeaders(request, ModInit.conf);
+            using var response = await DashProxy.Send(target, ModInit.conf, Request.Headers.Range.ToString(), HttpContext.RequestAborted);
 
-            if (Request.Headers.TryGetValue("Range", out var range))
-                request.Headers.TryAddWithoutValidation("Range", range.ToString());
-
-            using var response = await DashProxy.Send(request);
+            if (response == null)
+            {
+                Response.StatusCode = 502;
+                return;
+            }
 
             Response.StatusCode = (int)response.StatusCode;
 
@@ -311,7 +364,7 @@ public class LiftDashController : Controller
 
             Response.Headers["Accept-Ranges"] = "bytes";
 
-            await response.Content.CopyToAsync(Response.Body);
+            await response.Content.CopyToAsync(Response.Body, HttpContext.RequestAborted);
         }
         catch
         {
