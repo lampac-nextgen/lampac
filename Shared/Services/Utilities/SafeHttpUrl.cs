@@ -59,21 +59,29 @@ public static class SafeHttpUrl
     {
         Exception last = null;
 
+        // прокси из переменных окружения (HTTPS_PROXY и т.п.) часто стоит на loopback или в локальной сети:
+        // соединение с ним разрешено, имя назначения резолвит он сам - как и при WebProxy из конфигурации
+        Uri target = context.InitialRequestMessage?.RequestUri;
+        Uri envProxy = target != null && !HttpClient.DefaultProxy.IsBypassed(target) ? HttpClient.DefaultProxy.GetProxy(target) : null;
+        bool toProxy = envProxy != null && envProxy.Port == context.DnsEndPoint.Port &&
+            string.Equals(envProxy.IdnHost, context.DnsEndPoint.Host, StringComparison.OrdinalIgnoreCase);
+
         foreach (IPAddress address in await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken).ConfigureAwait(false))
         {
-            if (IsPrivateAddress(address))
+            if (!toProxy && IsPrivateAddress(address))
                 continue;
 
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            Socket socket = null;
 
             try
             {
+                socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                 await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken).ConfigureAwait(false);
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (Exception ex)
             {
-                socket.Dispose();
+                socket?.Dispose();
                 last = ex;
             }
         }
@@ -99,7 +107,8 @@ public static class SafeHttpUrl
                    (a == 100 && b >= 64 && b <= 127) ||
                    (a == 169 && b == 254) ||
                    (a == 172 && b >= 16 && b <= 31) ||
-                   (a == 192 && (b == 0 || b == 168)) ||
+                   (a == 192 && b == 0 && (bytes[2] == 0 || bytes[2] == 2)) || // остальная 192.0.0.0/16 публичная
+                   (a == 192 && b == 168) ||
                    (a == 198 && (b == 18 || b == 19)) ||
                    a >= 224;
         }
