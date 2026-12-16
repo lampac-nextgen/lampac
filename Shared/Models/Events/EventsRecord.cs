@@ -17,6 +17,22 @@ public record EventLoadKit(BaseSettings defaultinit, BaseSettings init, JObject 
 
 public record EventAccsdb(HttpContext httpContext, RequestModel requestInfo);
 
+public class EventAdminAuthorize
+{
+    public HttpContext httpContext { get; }
+    public RequestModel requestInfo { get; }
+    public Shared.Attributes.AuthorizationAttribute authAttribute { get; }
+    public bool disablePassword { get; set; }
+    public string redirectUri { get; set; }
+
+    public EventAdminAuthorize(HttpContext httpContext, RequestModel requestInfo, Shared.Attributes.AuthorizationAttribute authAttribute)
+    {
+        this.httpContext = httpContext;
+        this.requestInfo = requestInfo;
+        this.authAttribute = authAttribute;
+    }
+}
+
 public record EventMiddleware(bool first, HttpContext httpContext);
 
 public record EventBadInitialization(BaseSettings init, bool? rch, RequestModel requestInfo, string host, HttpRequest request, HttpContext httpContext);

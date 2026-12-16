@@ -37,7 +37,8 @@ public class BaseMod
             return _next(context);
 
         if (!HttpMethods.IsGet(context.Request.Method) &&
-            !HttpMethods.IsPost(context.Request.Method))
+            !HttpMethods.IsPost(context.Request.Method) &&
+            !HttpMethods.IsHead(context.Request.Method))
             return Task.CompletedTask;
 
         if (!CoreInit.conf.BaseModule.ValidateRequest)

@@ -19,7 +19,7 @@ Lampa.Lang.add({
   oidc_continue: { ru: 'Понятно, продолжить', en: 'Continue', uk: 'Зрозуміло, продовжити', zh: '继续' },
   oidc_hint: { ru: 'На телевизоре отсканируйте QR-код справа. На этом устройстве можно войти через SSO или по паролю.', en: 'Scan the QR code on your TV, or sign in on this device with SSO or a password.', uk: 'На телевізорі відскануйте QR-код праворуч. На цьому пристрої можна увійти через SSO або за паролем.', zh: '在电视上扫描右侧二维码，或在此设备上使用 SSO 或密码登录。' },
   oidc_qr_creating: { ru: 'Создаём QR-код для входа…', en: 'Creating a sign-in QR code…', uk: 'Створюємо QR-код для входу…', zh: '正在生成登录二维码…' },
-  oidc_qr_caption: { ru: 'Отсканируйте код телефоном и войдите через %s. Код действует 10 минут.', en: 'Scan with your phone and sign in with %s. The code expires in 10 minutes.', uk: 'Відскануйте код телефоном і увійдіть через %s. Код діє 10 хвилин.', zh: '用手机扫码并通过 %s 登录。二维码将在 10 分钟后失效。' },
+  oidc_qr_caption: { ru: 'Отсканируйте код телефоном: подтвердите с авторизованного устройства или войдите через %s. Код действует 10 минут.', en: 'Scan with your phone: approve from an already signed-in device or sign in with %s. Expires in 10 minutes.', uk: 'Відскануйте код телефоном: підтвердіть з авторизованого пристрою або увійдіть через %s. Код діє 10 хвилин.', zh: '用手机扫码：在已登录设备上确认或通过 %s 登录。二维码 10 分钟内有效。' },
   oidc_qr_alt: { ru: 'QR-код для входа', en: 'Sign-in QR code', uk: 'QR-код для входу', zh: '登录二维码' },
   oidc_qr_failed: { ru: 'Не удалось создать QR-код', en: 'Could not create the QR code', uk: 'Не вдалося створити QR-код', zh: '无法生成二维码' },
   oidc_qr_image_failed: { ru: 'QR не загрузился. Откройте ссылку ниже на телефоне.', en: 'The QR image did not load. Open the link below on your phone.', uk: 'QR-код не завантажився. Відкрийте посилання нижче на телефоні.', zh: '二维码加载失败。请在手机上打开下方链接。' },
@@ -93,13 +93,13 @@ function oidcStopQr() {
   oidcQrCode = '';
 }
 
-function oidcRenderQr(url) {
+function oidcRenderQr(qrUrl) {
   var box = document.getElementById('dpc-qr-box');
   if (!box) return;
   box.innerHTML = '';
   var image = document.createElement('img');
   image.alt = oidcT('oidc_qr_alt');
-  image.src = 'https://api.qrserver.com/v1/create-qr-code/?size=480x480&margin=4&data=' + encodeURIComponent(url);
+  image.src = qrUrl;
   image.onerror = function () {
     var sub = document.getElementById('dpc-qrsub');
     if (sub) sub.textContent = oidcT('oidc_qr_image_failed');
@@ -110,7 +110,10 @@ function oidcRenderQr(url) {
 function oidcCreateQr() {
   if (!document.getElementById('dpc-qr-box') || document.getElementById('dpc').className === 'dpc-blocked') return;
   var xhr = new XMLHttpRequest();
-  xhr.open('POST', '{localhost}/oidc/link', true);
+  var uid = Lampa.Storage.get('lampac_unic_id', '');
+  var endpoint = '{localhost}/oidc/link';
+  if (uid) endpoint += '?uid=' + encodeURIComponent(uid);
+  xhr.open('POST', endpoint, true);
   xhr.onload = function () {
     if (document.getElementById('dpc').className === 'dpc-blocked') return;
     var data;
@@ -120,7 +123,8 @@ function oidcCreateQr() {
       return;
     }
     oidcQrCode = data.link;
-    oidcRenderQr(data.url);
+    var qrSrc = data.qrUrl ? ('{localhost}' + data.qrUrl) : ('{localhost}/oidc/link/' + encodeURIComponent(data.link) + '/qr.svg');
+    oidcRenderQr(qrSrc);
     var link = document.getElementById('dpc-link');
     if (link) { link.textContent = data.url; link.href = data.url; }
     var sub = document.getElementById('dpc-qrsub');
@@ -277,7 +281,7 @@ function addDevice(message, blocked) {
     Lampa.Controller.add('dpc_component', {
       toggle: function () {
         Lampa.Controller.collectionSet($('#dpc-w'), false, true);
-        Lampa.Controller.collectionFocus(document.getElementById('dpc-password'), $('#dpc-w'));
+        Lampa.Controller.collectionFocus(document.getElementById('dpc-sso'), $('#dpc-w'));
       },
       back: function () {}
     });

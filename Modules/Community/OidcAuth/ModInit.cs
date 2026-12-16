@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using OidcAuth.Models;
+using OidcAuth.Services;
 using Shared;
 using Shared.Models.AppConf;
 using Shared.Models.Events;
@@ -18,10 +19,8 @@ namespace OidcAuth
 
         public static string? modpath;
 
-        /// <summary>Module asset installed through LampaWeb's existing deny.js override.</summary>
         public const string DenyAssetPath = "plugins/deny.js";
         const string ManagedHeader = "/* OIDC access screen.";
-        // FileCache resolves plugins/override relative to the process working directory.
         static readonly string OverridePath = Path.GetFullPath(
             Path.Combine("plugins", "override", "deny.js"));
         static readonly string BackupPath = OverridePath + ".before-oidc";
@@ -35,6 +34,7 @@ namespace OidcAuth
             UpdateConf();
             EventListener.UpdateInitFile += UpdateConf;
             EventListener.Accsdb += accsdbEvent;
+            EventListener.AdminAuthorize += adminAuthorizeEvent;
             _denyTimer = new Timer(_ => SyncDenyScript(), null,
                 TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
         }
@@ -43,6 +43,7 @@ namespace OidcAuth
         {
             EventListener.UpdateInitFile -= UpdateConf;
             EventListener.Accsdb -= accsdbEvent;
+            EventListener.AdminAuthorize -= adminAuthorizeEvent;
             _denyTimer?.Dispose();
         }
 
@@ -113,6 +114,8 @@ namespace OidcAuth
 
         void UpdateConf()
         {
+            string? prevAuthority = conf?.authority;
+
             conf = ModuleInvoke.Init("OidcAuth", new OidcAuthConf
             {
                 enable = false,
@@ -122,17 +125,28 @@ namespace OidcAuth
                 publicUrl = "",
                 clientId = "",
                 clientSecret = "",
+                clientAuthMethod = "auto",
                 scopes = "openid profile email",
+                verifyIdTokenSignature = false,
+                bindExistingUid = true,
+                allowDeviceApprove = true,
                 defaultGroup = 0,
                 defaultExpiresDays = 0,
                 unlinkedLog = true,
+                admin = new OidcAdminConf(),
                 limit_map = new List<WafLimitRootMap>
                 {
                     new("^/oidc/", new WafLimitMap { limit = 10, second = 1 })
                 }
             });
 
-            if (CoreInit.conf != null && conf.enable)
+            if (!string.Equals(prevAuthority?.Trim(), conf.authority?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                OidcDiscovery.ClearCache();
+                JwksVerifier.ClearCache();
+            }
+
+            if (CoreInit.conf != null && conf.enable && conf.overrideDeny)
                 CoreInit.conf.accsdb.enable = true;
 
             if (conf.enable)
@@ -141,7 +155,6 @@ namespace OidcAuth
             SyncDenyScript();
         }
 
-        /// <summary>Module routes must pass the accsdb gate: /oidc/* carries no known user uid.</summary>
         bool accsdbEvent(EventAccsdb e)
         {
             if (conf.enable &&
@@ -149,6 +162,37 @@ namespace OidcAuth
             {
                 e.requestInfo.IsAnonymousRequest = true;
                 return true;
+            }
+
+            return false;
+        }
+
+        bool adminAuthorizeEvent(EventAdminAuthorize e)
+        {
+            if (conf == null || !conf.enable || conf.admin == null || !conf.admin.enable)
+                return false;
+
+            if (string.IsNullOrWhiteSpace(conf.authority) || string.IsNullOrWhiteSpace(conf.clientId))
+                return false;
+
+            string cookieName = string.IsNullOrWhiteSpace(conf.admin.cookieName) ? "oidc_admin" : conf.admin.cookieName.Trim();
+            if (e.httpContext != null &&
+                e.httpContext.Request.Cookies.TryGetValue(cookieName, out string? token) &&
+                AdminSessionService.TryValidate(token, out _))
+            {
+                return true;
+            }
+
+            if (conf.admin.disablePasswordLogin)
+            {
+                e.disablePassword = true;
+                if (e.authAttribute?.redirectUri != null && e.httpContext != null)
+                {
+                    string reqPath = (e.httpContext.Request.Path.Value ?? "/adminpanel") + e.httpContext.Request.QueryString.Value;
+                    if (!reqPath.StartsWith('/') || reqPath.StartsWith("//"))
+                        reqPath = "/adminpanel";
+                    e.redirectUri = "/oidc/admin/login?returnUrl=" + Uri.EscapeDataString(reqPath);
+                }
             }
 
             return false;

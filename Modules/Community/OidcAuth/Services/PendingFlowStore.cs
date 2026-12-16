@@ -18,6 +18,8 @@ namespace OidcAuth.Services
         /// <summary>QR-login code this flow should bind to</summary>
         public string? LinkCode { get; set; }
 
+        public bool IsAdmin { get; set; }
+
         public DateTimeOffset Created { get; set; }
     }
 

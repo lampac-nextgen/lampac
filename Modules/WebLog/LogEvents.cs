@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -16,6 +17,7 @@ namespace WebLog;
 public static class LogEvents
 {
     static readonly ConcurrentDictionary<string, byte> clients = new();
+    static readonly ConcurrentDictionary<string, DateTimeOffset> wsTokens = new(StringComparer.Ordinal);
     static int initialized;
     static int httpResponseSubscribed;
     static int playwrightHttpResponseSubscribed;
@@ -39,6 +41,29 @@ public static class LogEvents
         UnsubscribeHttpResponse();
         UnsubscribePlaywrightHttpResponse();
         clients.Clear();
+        wsTokens.Clear();
+    }
+
+    public static string IssueWsToken()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var kv in wsTokens)
+        {
+            if (kv.Value <= now)
+                wsTokens.TryRemove(kv.Key, out _);
+        }
+
+        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        wsTokens[token] = now.AddMinutes(5);
+        return token;
+    }
+
+    static bool ValidateWsToken(string arg)
+    {
+        if (string.IsNullOrEmpty(arg))
+            return false;
+
+        return wsTokens.TryGetValue(arg, out var exp) && exp > DateTimeOffset.UtcNow;
     }
 
     static void OnNwsMessage(EventNwsMessage e)
@@ -48,7 +73,8 @@ public static class LogEvents
 
         if (e.method.Equals("registryweblog", StringComparison.OrdinalIgnoreCase))
         {
-            if (CoreInit.rootPasswd == GetStringArg(e.args, 0))
+            string arg = GetStringArg(e.args, 0);
+            if ((!string.IsNullOrEmpty(CoreInit.rootPasswd) && CoreInit.rootPasswd == arg) || ValidateWsToken(arg))
             {
                 clients.AddOrUpdate(e.connectionId, 0, static (_, __) => 0);
                 SubscribeHttpResponse();
