@@ -387,7 +387,7 @@ public static class LordFilmParser
             if (!int.TryParse(num.Groups[1].Value, out int index) || index < 0 || index >= list.Length)
                 return m.Value;
 
-            string friendly = (list[index] ?? string.Empty).Replace("\"", string.Empty).Trim();
+            string friendly = Regex.Replace(list[index] ?? string.Empty, "[\"\\p{Cc}]", string.Empty).Trim();
             if (string.IsNullOrEmpty(friendly))
                 return m.Value;
 
@@ -437,7 +437,7 @@ public static class LordFilmParser
             if (!int.TryParse(num.Groups[1].Value, out int index) || index < 0 || index >= list.Length)
                 return tag;
 
-            string friendly = (list[index] ?? string.Empty).Replace("\"", string.Empty).Trim();
+            string friendly = Regex.Replace(list[index] ?? string.Empty, "[\"<>\\p{Cc}]", string.Empty).Trim();
             if (string.IsNullOrEmpty(friendly))
                 return tag;
 
