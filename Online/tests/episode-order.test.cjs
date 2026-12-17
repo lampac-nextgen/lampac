@@ -26,7 +26,8 @@ function display(videos, player = 'inner') {
     },
     filter() {},
     getChoice() { return {}; },
-    updateBalanser() {}
+    updateBalanser() {},
+    enableEpisodeFailover(item, provider) { item.failoverProvider = provider; }
   };
   const context = vm.createContext({
     Lampa: {
@@ -42,7 +43,7 @@ function display(videos, player = 'inner') {
   });
   const source = method('toPlayElement', 'orUrlReserve') +
     method('orUrlReserve', 'setDefaultQuality') +
-    method('setDefaultQuality', 'display') +
+    method('setDefaultQuality', 'enableEpisodeFailover') +
     method('display', 'loadSubtitles');
   vm.runInContext('(function () {\n' + source + '\n})', context).call(component);
   component.display(videos);
@@ -121,6 +122,7 @@ for (const player of ['inner', 'android']) {
     assert.equal(result.playing.url, 'resolved:episode-3-11');
     assert.equal(result.playing.timeline, videos[1].timeline);
     assert.equal(result.playing.voice_name, 'Example voice');
+    assert.equal(result.playing.failoverProvider, 'mirage');
     const next = result.playlist[2];
     if (player === 'inner') {
       assert.equal(typeof next.url, 'function');
@@ -128,6 +130,7 @@ for (const player of ['inner', 'android']) {
       next.url(() => { called = true; });
       assert.ok(called);
       assert.equal(next.url, 'resolved:episode-3-12');
+      assert.equal(next.failoverProvider, 'mirage');
     } else {
       assert.equal(next.url, 'stream-3-12');
     }
