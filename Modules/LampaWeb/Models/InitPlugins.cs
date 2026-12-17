@@ -6,6 +6,8 @@ public class InitPlugins
 
     public bool jacred { get; set; }
 
+    public bool googlecast { get; set; }
+
     public bool dlna { get; set; }
 
     public bool tracks { get; set; }
