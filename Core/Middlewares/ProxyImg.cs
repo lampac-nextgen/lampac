@@ -49,6 +49,15 @@ public class ProxyImg
     {
         CacheFileWatcher.Configure("img", CoreInit.conf.serverproxy.image.cache_time);
         fileWatcher = new CacheFileWatcher("img");
+        SisiCoverProxy.CopyNative = async (viewer, path, output) =>
+        {
+            var copy = new DefaultHttpContext { RequestAborted = viewer.RequestAborted };
+            copy.Features.Set(viewer.Features.Get<RequestModel>());
+            copy.Request.Path = path;
+            copy.Response.Body = output;
+            await new ProxyImg(null).InvokeAsync(copy).ConfigureAwait(false);
+            return copy.Response.StatusCode == StatusCodes.Status200OK && output.Length > 0 && output.Length <= 5 * 1024 * 1024;
+        };
 
         errorDownloadsCleanupTimer = new Timer(_ =>
         {
@@ -86,6 +95,19 @@ public class ProxyImg
 
         string href = decryptLink?.uri;
 
+        SisiCoverProxy cover = null;
+        var route = decryptLink?.plugin;
+        if (route?.StartsWith(SisiCoverProxy.Prefix, StringComparison.Ordinal) == true)
+        {
+            cover = SisiCoverProxy.Resolve(route);
+            if (cover == null || !SisiCoverProxy.Allows(cover.Plugin, href))
+            {
+                httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            decryptLink.plugin = cover.Plugin;
+        }
+
         if (!SafeProxyHref(href))
         {
             httpContext.Response.StatusCode = 404;
@@ -119,6 +141,12 @@ public class ProxyImg
                         return;
                     }
                 }
+                if (cover != null && (width != 0 || height != 0) &&
+                    (width != CoreInit.conf.sisi.widthPicture || (height != 110 && height != CoreInit.conf.sisi.heightPicture)))
+                {
+                    httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
                 #endregion
 
                 #region md5key / outFile
@@ -147,6 +175,8 @@ public class ProxyImg
                         }
                     }
 
+                    if (cover != null)
+                        Fnv1a.Append(ref fnvhash, route);
                     Fnv1a.Append(ref fnvhash, width);
                     Fnv1a.Append(ref fnvhash, height);
                     fileName = Fnv1a.Base64Url(fnvhash);
@@ -179,11 +209,19 @@ public class ProxyImg
                 }
                 #endregion
 
+                string CachedContentType()
+                {
+                    if (cover == null)
+                        return contentType;
+                    using var file = File.OpenRead(outFile);
+                    return CoverContentType(file) ?? contentType;
+                }
+
                 #region cacheFiles
                 if (cacheimg && fileWatcher.TryGetValue(fileName, out int _fileLength))
                 {
                     httpContext.Response.Headers["X-Cache-Status"] = "HIT";
-                    httpContext.Response.ContentType = contentType;
+                    httpContext.Response.ContentType = CachedContentType();
 
                     if (_fileLength > 0)
                         httpContext.Response.ContentLength = _fileLength;
@@ -201,7 +239,7 @@ public class ProxyImg
                     catch (Exception ex)
                     {
                         Log.Error(ex, "CatchId={CatchId}", "id_8h9jv1s0");
-                        httpContext.Response.Redirect(href);
+                        Fallback();
                         return;
                     }
                 }
@@ -211,9 +249,9 @@ public class ProxyImg
 
                 try
                 {
-                    if (errorDownloads.ContainsKey(href))
+                    if (errorDownloads.ContainsKey(cover == null ? href : route + href))
                     {
-                        httpContext.Response.Redirect(href);
+                        Fallback();
                         return;
                     }
 
@@ -224,7 +262,7 @@ public class ProxyImg
                         bool _acquired = await semaphore.WaitAsync().ConfigureAwait(false);
                         if (!_acquired)
                         {
-                            httpContext.Response.Redirect(href);
+                            Fallback();
                             return;
                         }
                     }
@@ -237,7 +275,7 @@ public class ProxyImg
                     if (cacheimg && fileWatcher.TryGetValue(fileName, out _fileLength))
                     {
                         httpContext.Response.Headers["X-Cache-Status"] = "HIT";
-                        httpContext.Response.ContentType = contentType;
+                        httpContext.Response.ContentType = CachedContentType();
 
                         if (_fileLength > 0)
                             httpContext.Response.ContentLength = _fileLength;
@@ -253,21 +291,21 @@ public class ProxyImg
                     #region proxyManager
                     ProxyManager proxyManager = null;
 
-                    if (decryptLink?.plugin == "posterapi")
+                    if (cover == null)
                     {
-                        if (CoreInit.conf.posterApi.useproxy)
-                            proxyManager = new ProxyManager("posterapi", CoreInit.conf.posterApi);
-                    }
-                    else
-                    {
-                        if (init.useproxy)
+                        if (decryptLink.plugin == "posterapi")
+                        {
+                            if (CoreInit.conf.posterApi.useproxy)
+                                proxyManager = new ProxyManager("posterapi", CoreInit.conf.posterApi);
+                        }
+                        else if (init.useproxy)
                             proxyManager = new ProxyManager("proxyimg", init);
                     }
 
                     WebProxy proxy = proxyManager?.Get();
                     #endregion
 
-                    if (width == 0 && height == 0)
+                    if (cover == null && width == 0 && height == 0)
                     {
                         #region bypass
                         var client = FriendlyHttp.MessageClient(
@@ -315,10 +353,10 @@ public class ProxyImg
                                             }
 
                                             if (cacheimg)
-                                                MarkDownloadError(href);
+                                                MarkDownloadError(cover == null ? href : route + href);
 
                                             proxyManager?.Refresh();
-                                            httpContext.Response.Redirect(href);
+                                            Fallback();
                                             return;
                                         }
                                         #endregion
@@ -379,7 +417,7 @@ public class ProxyImg
                                             if (contentLength > 0 && contentLength != msm.Stream.Length)
                                             {
                                                 proxyManager?.Refresh();
-                                                MarkDownloadError(href);
+                                                MarkDownloadError(cover == null ? href : route + href);
                                             }
                                             else
                                             {
@@ -390,7 +428,7 @@ public class ProxyImg
                                         else
                                         {
                                             proxyManager?.Refresh();
-                                            MarkDownloadError(href);
+                                            MarkDownloadError(cover == null ? href : route + href);
                                         }
                                     }
                                 }
@@ -410,7 +448,9 @@ public class ProxyImg
 
                         using (var inArray = new LazyMsm())
                         {
-                            var result = await Download(inArray, href, ctsHttp.Token, decryptLink.plugin, decryptLink.headers, proxy).ConfigureAwait(false);
+                            var result = cover == null
+                                ? await Download(inArray, href, ctsHttp.Token, decryptLink.plugin, decryptLink.headers, proxy).ConfigureAwait(false)
+                                : await DownloadCover(inArray, href, ctsHttp.Token, cover).ConfigureAwait(false);
 
                             #region url_reserve
                             if (!result.success)
@@ -429,10 +469,10 @@ public class ProxyImg
                                 }
 
                                 if (cacheimg)
-                                    MarkDownloadError(href);
+                                    MarkDownloadError(cover == null ? href : route + href);
 
                                 proxyManager?.Refresh();
-                                httpContext.Response.Redirect(href);
+                                Fallback();
                                 return;
                             }
                             #endregion
@@ -444,7 +484,7 @@ public class ProxyImg
                             {
                                 bool successConvert = false;
 
-                                if ((result.contentType ?? contentType) is "image/png" or "image/webp" or "image/jpeg")
+                                if ((width > 0 || height > 0) && (result.contentType ?? contentType) is ("image/png" or "image/webp" or "image/jpeg"))
                                 {
                                     if (CoreInit.conf.imagelibrary == "NetVips")
                                     {
@@ -471,7 +511,7 @@ public class ProxyImg
                                             }
 
                                             proxyManager?.Refresh();
-                                            httpContext.Response.Redirect(href);
+                                            Fallback();
                                             return;
                                         }
                                         #endregion
@@ -479,9 +519,11 @@ public class ProxyImg
                                 }
 
                                 var resultArray = successConvert ? outArray : inArray;
+                                if (cover != null && !successConvert)
+                                    httpContext.Response.ContentType = result.contentType;
                                 if (resultArray.IsEmpty)
                                 {
-                                    MarkDownloadError(href);
+                                    MarkDownloadError(cover == null ? href : route + href);
                                     proxyManager?.Refresh();
                                     return;
                                 }
@@ -520,10 +562,82 @@ public class ProxyImg
         catch (Exception ex)
         {
             Log.Error(ex, "CatchId={CatchId}", "id_4qyrn7xp");
-            httpContext.Response.Redirect(href);
+            Fallback();
+        }
+        void Fallback()
+        {
+            if (cover == null)
+                httpContext.Response.Redirect(href);
+            else if (!httpContext.Response.HasStarted)
+            {
+                httpContext.Response.Headers.CacheControl = "no-store";
+                httpContext.Response.ContentLength = 0;
+                httpContext.Response.StatusCode = StatusCodes.Status502BadGateway;
+            }
         }
     }
 
+    // Revalidate each hop before forwarding the server-managed route and image headers.
+    static async Task<(bool success, string contentType)> DownloadCover(LazyMsm output, string url,
+        CancellationToken cancellationToken, SisiCoverProxy route)
+    {
+        const int maxBytes = 5 * 1024 * 1024;
+        var handler = Http.HandlerOrNull(url, route.Proxy);
+        handler.AllowAutoRedirect = false;
+        handler.Proxy = route.Proxy;
+        handler.UseProxy = true;
+        var client = FriendlyHttp.MessageClient("base", handler, out bool dispose, allowAutoRedirect: false);
+        try
+        {
+            for (int hop = 0; hop < 5 && SisiCoverProxy.Allows(route.Plugin, url); hop++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                Http.DefaultRequestHeaders(url, request, null, null, route.Headers, useDefaultHeaders: ShouldUseDefaultHeaders(route.Headers));
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308 && response.Headers.Location != null)
+                {
+                    if (!Uri.TryCreate(request.RequestUri, response.Headers.Location, out var next))
+                        return default;
+                    url = next.AbsoluteUri;
+                    continue;
+                }
+                if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > maxBytes)
+                    return default;
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                using var buffer = new BufferPool();
+                int read;
+                while ((read = await stream.ReadAsync(buffer.Memory, cancellationToken).ConfigureAwait(false)) > 0)
+                {
+                    if (output.Stream.Length + read > maxBytes)
+                        return default;
+                    output.Stream.Write(buffer.Span[..read]);
+                }
+                output.Stream.Position = 0;
+                var mime = CoverContentType(output.Stream);
+                output.Stream.Position = 0;
+                return (mime != null, mime);
+            }
+            return default;
+        }
+        finally
+        {
+            if (dispose)
+                client.Dispose();
+        }
+    }
+
+    static string CoverContentType(Stream stream)
+    {
+        Span<byte> prefix = stackalloc byte[16];
+        int read = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
+        var bytes = prefix[..read];
+        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xff, 0xd8, 0xff])) return "image/jpeg";
+        if (bytes.StartsWith((ReadOnlySpan<byte>)[137, 80, 78, 71, 13, 10, 26, 10])) return "image/png";
+        if (bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)) return "image/gif";
+        if (bytes.StartsWith("RIFF"u8) && read >= 12 && bytes[8..].StartsWith("WEBP"u8)) return "image/webp";
+        if (read >= 12 && (bytes[4..].StartsWith("ftypavif"u8) || bytes[4..].StartsWith("ftypavis"u8))) return "image/avif";
+        return null;
+    }
 
     #region Download
     async Task<(bool success, string contentType)> Download(LazyMsm ms, string url, CancellationToken cancellationToken, string plugin, IReadOnlyList<HeadersModel> headers = null, WebProxy proxy = null)
