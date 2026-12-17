@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Shared;
-using Shared.Attributes;
 using Shared.Models.Base;
 using Shared.Services;
 using Shared.Services.Pools.Json;
@@ -25,11 +24,13 @@ public class TimeCodeController : BaseController
 {
     #region timecode.js
     [HttpGet, AllowAnonymous]
-    [Staticache(cacheMinutes: 10, always: true, setHeadersNoCache: true)]
     [Route("timecode.js")]
     [Route("timecode/js/{token}")]
     public ActionResult timecode(string token)
     {
+        // После появления первого пользователя в accsdb общий UID больше нельзя раздавать.
+        SetHeadersNoCache();
+
         string plugin = FileCache.ReadAllText($"{ModInit.modpath}/plugin.js", "timecode.js")
             .Replace("{localhost}", host)
             .Replace("{token}", HttpUtility.UrlEncode(token))
