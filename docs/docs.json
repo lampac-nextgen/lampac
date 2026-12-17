@@ -248,7 +248,8 @@
                   "modules/cors-media",
                   "modules/corseu",
                   "modules/cache-media",
-                  "modules/proxy-limiter"
+                  "modules/proxy-limiter",
+                  "modules/singbox"
                 ]
               },
               {
