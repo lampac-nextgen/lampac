@@ -748,7 +748,8 @@ namespace OidcAuth.Controllers
 
             returnUrl = returnUrl.Trim();
 
-            if (!returnUrl.StartsWith('/') || returnUrl.StartsWith("//"))
+            // browsers read "/\host" as "//host" and drop tabs and line breaks
+            if (!returnUrl.StartsWith('/') || returnUrl.StartsWith("//") || returnUrl.Contains('\\') || returnUrl.Any(char.IsControl))
                 return fallback;
 
             return returnUrl;
