@@ -41,6 +41,15 @@
     Lampa.Storage.set('torrserver_password', auth.password, true);
   }
 
+  function refreshAuth() {
+    if (!Lampa.Settings || !Lampa.Settings.render || !Lampa.Params || !Lampa.Params.update) return;
+    var settings = Lampa.Settings.render();
+    if (!settings) return;
+    settings.find('[data-name="torrserver_auth"], [data-name="torrserver_login"], [data-name="torrserver_password"]').each(function () {
+      Lampa.Params.update($(this), null, settings);
+    });
+  }
+
   function nativeAuth() {
     return { auth: 'true', login: state.login || '', password: state.password };
   }
@@ -76,7 +85,10 @@
       if (event.name != 'torrserver_use_link')
         writeAuth(ownServer(event.value, state.server) ? nativeAuth() : state.external);
       try { return originalSend.apply(this, arguments); }
-      finally { writeAuth(selectedAuth); }
+      finally {
+        writeAuth(selectedAuth);
+        refreshAuth();
+      }
     };
     Lampa.Storage.listener.send.lampacMediaAuth = state;
   }
@@ -88,7 +100,10 @@
     // Retain the native identity even while an external server owns the common Basic fields.
     if (!login) return;
     state.login = login;
-    if (selectedOwn()) writeAuth(nativeAuth());
+    if (selectedOwn()) {
+      writeAuth(nativeAuth());
+      refreshAuth();
+    }
   }
 
   // Cover native and external-player URLs at Lampa's exported URL producer, including TS GST.
