@@ -121,15 +121,22 @@ public class ApiController : BaseController
     [Route("/api/headers")]
     public ActionResult Headers(string type)
     {
+        // the route is anonymous and readable by any script on this origin: credentials are not echoed back
+        var headers = HttpContext.Request.Headers.Where(h =>
+            !h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) &&
+            !h.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) &&
+            !h.Key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) &&
+            !h.Key.Equals("lcrqpasswd", StringComparison.OrdinalIgnoreCase));
+
         if (type == "text")
         {
             return Content(string.Join(
                 Environment.NewLine,
-                HttpContext.Request.Headers.Select(h => $"{h.Key}: {h.Value}")
+                headers.Select(h => $"{h.Key}: {h.Value}")
             ));
         }
 
-        return Json(HttpContext.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString()));
+        return Json(headers.ToDictionary(h => h.Key, h => h.Value.ToString()));
     }
 
     [HttpGet]
