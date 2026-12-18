@@ -34,7 +34,7 @@ public class ListController : BaseSisiController<NxtSettings>
 
         var _nxtInit = Root.goInit(plugin);
         if (_nxtInit == null)
-            return OnError($"init {plugin} not found", rcache: false);
+            return OnError("init not found", rcache: false);
 
         if (!string.IsNullOrEmpty(search) && string.IsNullOrEmpty(_nxtInit.search?.uri))
             return OnError("search disable", rcache: false);
