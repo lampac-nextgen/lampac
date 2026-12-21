@@ -39,7 +39,34 @@ function createScript(src,error){
     document.getElementsByTagName("body")[0].appendChild(script);
 }
 
+function loadServerStyles(base) {
+    var bundled = document.getElementById('lampa-css');
+    var previous = document.getElementById('lampa-server-css');
+    if (!bundled) return;
+
+    bundled.disabled = false;
+    if (previous) previous.remove();
+    // Lampa's own widget loader replaces link[href="css/app.css"] after startup.
+    // Use the same local file under a distinct relative URL in Lampac mode.
+    bundled.href = isLampac === 'true' ? './css/app.css' : 'css/app.css';
+    if (isLampac !== 'true') return;
+
+    // On webOS, changing href on an existing link can miss load/error events.
+    // Keep packaged styles active until the new sheet has loaded.
+    var link = document.createElement('link');
+    link.id = 'lampa-server-css';
+    link.rel = 'stylesheet';
+    link.onload = function () {
+        if (link.parentNode) bundled.disabled = true;
+    };
+    link.onerror = function () { link.remove(); };
+    link.href = urlJoin(base, 'css/app.css?v=' + cache_version);
+    bundled.parentNode.insertBefore(link, bundled.nextSibling);
+}
+
 function startAppWithDeepLink(){
+    loadServerStyles(lampac_url);
+
     createScript(urlJoin(lampac_url, 'app.min.js?v' + cache_version), function(){
         console.log('app.min.js fail');
 

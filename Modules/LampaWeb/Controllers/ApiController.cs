@@ -462,7 +462,7 @@ public class ApiController : BaseController
         {
             string replaceHost = WidgetHost(overwritehost);
 
-            string cache = $"cache/widgets/lg/{Shared.Services.Utilities.CrypTo.md5($"{replaceHost}|v02")}";
+            string cache = $"cache/widgets/lg/{Shared.Services.Utilities.CrypTo.md5($"{replaceHost}|v03")}";
             string ipk = $"{cache}.ipk";
 
             if (!IO.File.Exists(ipk))
