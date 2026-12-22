@@ -17,6 +17,10 @@ public class ModuleConf : ModuleBaseConf
 
     public string path { get; set; }
 
+    public string googleCastSenderOrigin { get; set; }
+
+    public string googleCastReceiverOrigin { get; set; }
+
     public bool basetag { get; set; }
 
     public InitPlugins initPlugins { get; set; } = new();
