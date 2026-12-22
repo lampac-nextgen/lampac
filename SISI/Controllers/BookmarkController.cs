@@ -178,7 +178,7 @@ public class BookmarkController : BaseController
                         {
                             Directory.CreateDirectory($"wwwroot/bookmarks/img/{uid.Substring(0, 2)}");
 
-                            bool success = await Http.DownloadFile(img, $"wwwroot/{pimg}", timeoutSeconds: 10, maxBytes: 5 * 1024 * 1024);
+                            bool success = await SaveImage(HttpContext, host, data.bookmark, img, $"wwwroot/{pimg}");
                             if (success)
                                 newimage = pimg;
                         }
@@ -281,6 +281,14 @@ public class BookmarkController : BaseController
     }
 
 
+
+    internal static async Task<bool> SaveImage(HttpContext viewer, string host, Bookmark bookmark, string image, string file)
+    {
+        string plugin = bookmark.site switch { "phub" => "PornHub", "ptx" => "Porntrex", "tizam" => "Tizam", _ => null };
+        string original = plugin != null && SisiCoverProxy.Allows(plugin, bookmark.image) ? bookmark.image : null;
+        return await SisiCoverProxy.SaveBookmark(viewer, host, image, original, file)
+            ?? await Http.DownloadFile(image, file, timeoutSeconds: 10, maxBytes: 5 * 1024 * 1024);
+    }
 
     string getuser()
     {

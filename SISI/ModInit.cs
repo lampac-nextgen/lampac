@@ -25,6 +25,7 @@ public class ModInit : IModuleLoaded, IModuleConfigure
 
         updateConf();
         EventListener.UpdateInitFile += updateConf;
+        EventListener.UpdateInitFile += SisiRoutes.ReadOperatorSettings;
 
         foreach (var m in conf.limit_map)
             CoreInit.conf.WAF.limit_map.Insert(0, m);
@@ -35,11 +36,21 @@ public class ModInit : IModuleLoaded, IModuleConfigure
         cleanupTimer = new Timer(_ => CleanupHistory(), null, TimeSpan.FromMinutes(5), TimeSpan.FromDays(1));
 
         SisiContext.Initialization(baseconf.app.ApplicationServices);
+        EventListener.Staticache += CatalogHealth.AllowStaticCache;
+        EventListener.SisiRoute += SisiRoutes.Apply;
+        EventListener.BadInitialization += CatalogHealth.Observe;
+        EventListener.SisiPlaylistResult += CatalogHealth.Playlist;
     }
 
     public void Dispose()
     {
         EventListener.UpdateInitFile -= updateConf;
+        EventListener.UpdateInitFile -= SisiRoutes.ReadOperatorSettings;
+        EventListener.Staticache -= CatalogHealth.AllowStaticCache;
+        EventListener.SisiRoute -= SisiRoutes.Apply;
+        EventListener.BadInitialization -= CatalogHealth.Observe;
+        EventListener.SisiPlaylistResult -= CatalogHealth.Playlist;
+        cleanupTimer?.Dispose();
     }
 
     void updateConf()
