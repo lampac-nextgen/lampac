@@ -39,7 +39,7 @@
     <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
     <PackageVersion Include="System.Management" Version="10.0.16" />
     <PackageVersion Include="Telegram.Bot" Version="22.10.5.2" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="YoutubeExplode" Version="6.6.4" />
   </ItemGroup>
 </Project>
