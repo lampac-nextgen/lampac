@@ -1,0 +1,116 @@
+---
+title: "SingBox: мульти-VPN роутер и умный автоподбор"
+sidebarTitle: "SingBox"
+description: "Управляемый sing-box внутри Lampac: подключение нескольких VPN (VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard), визуальная админка в стиле n8n, текстовый редактор конфигов и умный режим с проверкой всех VPN и детекцией geo-404."
+keywords: ["SingBox", "sing-box", "VPN", "VLESS", "Reality", "Hysteria2", "WireGuard", "Smart Router", "Lampac proxy"]
+---
+
+Модуль **SingBox** (`Modules/SingBox`) запускает управляемый userspace-процесс `sing-box` (не требует `root` или `NET_ADMIN`) и предоставляет веб-админку `/singbox` для управления несколькими VPN, привязки их к источникам/доменам и автоматического подбора рабочего VPN.
+
+<Note>
+  Модуль выключен по умолчанию (`"enable": false` в `manifest.json` и указан в `BaseModule.SkipModules` в `base.conf`).
+</Note>
+
+## Ключевые возможности
+
+<Columns cols={2}>
+  <Card title="Любые протоколы sing-box" icon="network">
+    Импорт URI (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`, `tuic://`, `wg://`, `socks5://`, `http://`), подписок (base64/список) и raw JSON outbound.
+  </Card>
+  <Card title="Визуальный граф (n8n) + JSON" icon="workflow">
+    Перетаскиваемые блоки источников, `Smart Router`, `Direct` и VPN со связями на холсте + полноценные текстовые редакторы `state.json` и `config.json`.
+  </Card>
+  <Card title="Умный режим и geo-404" icon="sparkles">
+    Параллельная проверка всех VPN (+ опционально `direct`), детекция заголовков отказа и скрытых geo-404 по сравнению ответов между всеми VPN.
+  </Card>
+  <Card title="Sticky-привязка до ошибки" icon="shield">
+    Сохраняет полный список рабочих VPN домена, закрепляет лучший до первой ошибки и мгновенно переключается на резервный при сбое.
+  </Card>
+</Columns>
+
+## Включение
+
+<Steps>
+  <Step title="Активируйте модуль">
+    Установите `"enable": true` в `Modules/SingBox/manifest.json` (или в копии `mods/SingBox/manifest.json`) и уберите `"SingBox"` из `BaseModule.SkipModules`.
+  </Step>
+  <Step title="Добавьте секцию SingBox в init.conf">
+    Укажите `"enable": true`. Если `sing-box` уже установлен в системе/образе, можно задать `binaryPath`, иначе при `autoDownload: true` бинарник скачается автоматически в `data/singbox/`.
+  </Step>
+  <Step title="Откройте админку /singbox">
+    Авторизуйтесь root-паролем (единый вход с `/adminpanel`), импортируйте VPN и настройте связи на визуальном графе или в JSON.
+  </Step>
+</Steps>
+
+## Конфигурация (`init.conf`)
+
+```json
+{
+  "SingBox": {
+    "enable": true,
+    "binaryPath": "",
+    "autoDownload": true,
+    "releaseVersion": "latest",
+    "inboundPort": 10880,
+    "routerPort": 10881,
+    "interceptHttp": true,
+    "interceptStreamProxy": true,
+    "registerGlobalProxies": true,
+    "logLevel": "warn"
+  }
+}
+```
+
+| Параметр | По умолчанию | Описание |
+| --- | --- | --- |
+| `enable` | `false` | Включает запуск `sing-box`, локального smart-router прокси и перехватчиков |
+| `manageProcess` | `true` | Запускать локальный процесс `sing-box`. Установите `false`, чтобы переиспользовать внешний `sing-box` / SOCKS5-шлюз |
+| `externalInboundUrl` | `""` | Адрес внешнего SOCKS5/HTTP inbound (например `socks5://vpn-socks:1080`) для маршрутизации по `auth_user` без запуска локального `sing-box` |
+| `externalPassword` | `""` | Общий пароль для `auth_user` на внешнем inbound (не хранится в `state.json` и не отдаётся в API) |
+| `binaryPath` | `""` | Явный путь к бинарнику `sing-box`. Если пусто — ищется в `data/singbox/` и `PATH` |
+| `autoDownload` | `true` | Автоматически скачать официальный релиз `SagerNet/sing-box` при отсутствии бинарника |
+| `releaseVersion` | `"latest"` | Тег релиза GitHub (например, `v1.11.4` или `latest`) |
+| `inboundPort` | `10880` | Локальный `mixed` порт `sing-box` (только `127.0.0.1`) |
+| `routerPort` | `10881` | Локальный HTTP/CONNECT порт умного роутера с автоматическим retry |
+| `clashApiPort` | `0` | Опциональный локальный порт Clash API (`127.0.0.1:<port>`) для управляемого `sing-box` |
+| `interceptHttp` | `true` | Маршрутизация исходящих HTTP-запросов Lampac через правила и умный режим |
+| `interceptStreamProxy` | `true` | Автоматическая привязка видеопотоков (`streamproxy` + `useproxystream`) для правил с `proxyStreams: true` |
+| `registerGlobalProxies` | `true` | Регистрировать `singbox:smart` и `singbox:<id>` в `CoreInit.conf.globalproxy` |
+| `logLevel` | `"warn"` | Уровень логирования процесса `sing-box` |
+
+## Как работает умный режим и сравнительный 404
+
+При подключении модуля по умолчанию активен глобальный умный режим без прямых соединений (`globalSmartMode: true`, `includeDirect: false`, `preferDirect: false` — кроме локальных и служебных доменов из `bypassDomains`). При необходимости `direct` можно включить опцией `includeDirect: true`.
+
+1. При первом обращении к домену (или после сбоя текущего VPN) роутер запускает **двухфазную параллельную проверку** всех включённых VPN (пропуская узлы в активном `cooldown`, если есть другие кандидаты, и добавляя `direct` только при `includeDirect: true`):
+   - **Фаза 1 (Fast-First):** живой запрос не ждёт «подвисшие» или заблокированные VPN до таймаута — как только первый узел вернул здоровый `2xx`/`3xx`, он сразу закрепляется (с короткой форой `directGraceMs` для `direct`, если включены `includeDirect` и `preferDirect`). Если первым пришёл `404`/`410`, роутер ждёт лишь короткое окно `notFoundGraceMs` (по умолчанию 800 мс), чтобы более медленный рабочий `2xx`/`3xx` успел опередить быстрый `geo-404`.
+   - **Фаза 2 (фоновый консенсус):** остальные проверки доигрывают в фоне, обновляют полный ранжированный пул `availableOutbounds[]` и сравнительные пометки `geo-404`. Если выбранный в Фазе 1 `404`-узел оказался скрытым отказом, активный VPN в фоне переключается на рабочий `2xx`/`3xx`. Ручная кнопка «Проверить все VPN» в админке ждёт завершения всех узлов (`waitAll: true`) и сбрасывает накопленные cooldowns.
+2. Отбрасываются узлы с сетевыми ошибками, кодами из `denyStatusCodes` (`401`, `403`, `407`, `429`, `451`, `502–504`, `520–526`) и заголовками из `denyHeaders` (`cf-mitigated: challenge`, `x-geo-block`, `x-access-denied`, редиректы `Location` на страницы блокировок и др.) — быстрая страница блокировки никогда не попадает в ранжирование.
+3. **Сравнительный анализ `404` (`comparative404Detection: true`):**
+   - Если хотя бы один VPN вернул `2xx`/`3xx`, а другой на том же URL вернул `404`/`410`, второй помечается как `geo-404` и не попадает в рабочий пул.
+   - Если **ни один** узел не вернул `2xx`/`3xx`, а доступные узлы вернули `404`, они считаются рабочими (корневой путь отсутствует, но домен доступен).
+4. **Приоритет по пингу до ресурса:** среди прошедших фильтрацию рабочих VPN итоговый рейтинг строится по измеренной задержке до целевого URL с мягкой поправкой на `priority` профиля (`latencyMs + (priority - minPriority) * 0.25 + consecutiveFailures * 500`). Нестабильные туннели с ошибками keepalive получают штраф, а при живом сбое узел уходит в `cooldownSeconds` и трафик мгновенно переводится на следующий рабочий VPN из `availableOutbounds[]` (или запускается переподбор по не-заблокированным узлам).
+
+## Маршруты API (`/singbox`, root-авторизация)
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/singbox` | Веб-админка с визуальным графом (n8n) и редакторами конфигов |
+| `GET` | `/singbox/api/overview` | Статус процесса, конфиг, состояние, привязки и список провайдеров Lampac |
+| `POST` | `/singbox/api/state` | Сохранение полного состояния (`state.json`) и перезапуск `sing-box` |
+| `POST` | `/singbox/api/canvas` | Сохранение координат узлов визуального графа |
+| `POST` | `/singbox/api/profiles/import` | Импорт URI, подписки (URL) или raw JSON outbounds |
+| `POST` | `/singbox/api/profiles/{id}/test` | Тест пинга и внешнего IP конкретного VPN или `direct` |
+| `POST` | `/singbox/api/bindings/probe` | Полная сравнительная проверка домена/URL по всем VPN |
+| `POST` | `/singbox/api/bindings/pin` | Ручное закрепление домена за конкретным VPN |
+| `POST` | `/singbox/api/config/custom` | Сохранение или сброс raw override `sing-box` `config.json` |
+| `POST` | `/singbox/api/process/restart` | Перезапуск процесса `sing-box` |
+| `POST` | `/singbox/api/keepalive/check` | Немедленный запуск keepalive-проверки всех VPN и failover |
+| `GET` | `/singbox/api/logs` | Хвост логов процесса и умного роутера |
+
+## Поддержание жизни VPN (`keepalive`) и переиспользование внешнего `sing-box`
+
+- **WireGuard keepalive:** при парсинге `wg://` и генерации `config.json` автоматически выставляется `persistent_keepalive_interval: 15` (настраивается в `state.keepalive.wireguardKeepaliveSeconds`), чтобы провайдеры не закрывали простаивающие туннели.
+- **Фоновый watchdog:** раз в `intervalSeconds` (по умолчанию 30 с) опрашивает все включённые VPN через `probeUrl` (по умолчанию `http://connectivitycheck.gstatic.com/generate_204`) или `clashApiUrl`. После `failThreshold` (по умолчанию 2) подряд неудач проактивно переводит все привязанные к этому VPN домены на резервный узел из `availableOutbounds[]`. При восстановлении снимает cooldown.
+- **Авто-перезапуск:** в управляемом режиме (`manageProcess: true`) автоматически перезапускает `sing-box` (с `restartBackoffSeconds`), если процесс аварийно завершился или все управляемые VPN перестали отвечать.
+- **Внешний `sing-box`:** при `manageProcess: false` и заданном `externalInboundUrl` (например `socks5://vpn-socks.downloads.svc.cluster.local:1080`) модуль подключается к существующему шлюзу напрямую по SOCKS5 (RFC 1928/1929 с удалённым DNS) и не скачивает/не запускает второй `sing-box`.
