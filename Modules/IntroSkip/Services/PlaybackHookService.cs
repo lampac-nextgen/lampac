@@ -101,13 +101,16 @@ public static class PlaybackHookService
         string? cookieHeader = e.httpContext.Request.Headers["Cookie"].FirstOrDefault();
 
         EpisodeSourceRef? firstEp = null;
+        string? activeVoiceFromTpl = etpl.vtpl?.data?.FirstOrDefault(v => v.active)?.name;
 
         for (int i = 0; i < etpl.data.Count; i++)
         {
             var ep = etpl.data[i];
             int season = ep.s > 0 ? ep.s : ParseInt(query["s"].FirstOrDefault(), 1);
             int episode = ep.e > 0 ? ep.e : (i + 1);
-            string voice = ep.details ?? query["t"].FirstOrDefault() ?? "";
+            string voice = !string.IsNullOrWhiteSpace(ep.details)
+                ? ep.details
+                : activeVoiceFromTpl ?? query["t"].FirstOrDefault() ?? query["kid"].FirstOrDefault() ?? "";
             string epKey = SkipStore.BuildEpisodeKey(showKey, plugin, voice, season, episode);
 
             var src = new EpisodeSourceRef
@@ -155,21 +158,18 @@ public static class PlaybackHookService
 
             var rec = SkipStore.GetRecord(epKey);
             string? epMediaId = ep.method == "play" ? SkipStore.ResolveMediaId(ep.url) : null;
-            bool willCut = conf.ShouldCutStream && IsProxiedUrl(ep.url) &&
+            bool willCut = conf.ShouldCutStream && ep.method == "play" && IsProxiedUrl(ep.url) &&
                            SkipStore.HasCuttableIntervals(rec, epMediaId, rec?.durationSeconds ?? 0, conf);
             if (willCut)
             {
-                if (ep.segments != null && ep.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
-                {
-                    var stripped = StripSkipSegments(ep.segments);
-                    etpl.data[i] = CloneEpisodeWithSegments(ep, stripped);
-                }
+                var stripped = StripSkipSegments(ep.segments);
+                etpl.data[i] = CloneEpisodeWithSegments(ep, stripped);
             }
             else if (conf.ShouldInjectMarkers)
             {
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
                 {
-                    var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, epMediaId, conf);
+                    var mergedSegments = MergeSkipSegments(ep.segments, rec.intervals, epMediaId, rec.durationSeconds, conf);
                     if (mergedSegments != null)
                         etpl.data[i] = CloneEpisodeWithSegments(ep, mergedSegments);
                 }
@@ -247,28 +247,36 @@ public static class PlaybackHookService
             BindEpisodeUrls(e.video.url, e.video.quality, src.key, clientUid);
             IngestProviderSegments(src, e.video.segments);
             var curRec = SkipStore.GetRecord(src.key);
-            if (curRec != null && curRec.status is "ready" or "manual")
-                SkipBumperService.EnqueuePrewarm(src, curRec, conf);
-            IntroAnalyzerService.EnqueueUpcoming(src, conf);
-
             string? videoMediaId = SkipStore.ResolveMediaId(e.video.url);
+            bool needAnalysisNow = curRec == null || curRec.status == "pending" ||
+                                   (conf.useAudioFingerprint &&
+                                    (conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified)) &&
+                                    (string.IsNullOrEmpty(videoMediaId) || !SkipStore.HasAudioVerifiedForMedia(curRec, videoMediaId)));
+
+            if (!req.Headers.ContainsKey("X-IntroSkip-Bypass"))
+            {
+                if (needAnalysisNow)
+                    IntroAnalyzerService.EnqueueBackground(src);
+                else if (curRec != null && curRec.status is "ready" or "manual")
+                    SkipBumperService.EnqueuePrewarm(src, curRec, conf);
+
+                IntroAnalyzerService.EnqueueUpcoming(src, conf);
+            }
+
             bool willCut = conf.ShouldCutStream && IsProxiedUrl(e.video.url) &&
                            SkipStore.HasCuttableIntervals(curRec, videoMediaId, curRec?.durationSeconds ?? 0, conf);
             if (willCut)
             {
-                if (e.video.segments != null && e.video.segments.TryGetValue("skip", out var oldSkips) && oldSkips != null && oldSkips.Count > 0)
-                {
-                    var stripped = StripSkipSegments(e.video.segments);
-                    var updated = CloneVideoWithSegments(e.video, stripped);
-                    return JsonSerializer.Serialize(updated, VideoJsonContext.Default.VideoDto);
-                }
+                var stripped = StripSkipSegments(e.video.segments);
+                var updated = CloneVideoWithSegments(e.video, stripped);
+                return JsonSerializer.Serialize(updated, VideoJsonContext.Default.VideoDto);
             }
             else if (conf.ShouldInjectMarkers)
             {
                 var rec = curRec;
                 if (rec != null && !rec.disabled && rec.intervals.Count > 0)
                 {
-                    var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, videoMediaId, conf);
+                    var mergedSegments = MergeSkipSegments(e.video.segments, rec.intervals, videoMediaId, rec.durationSeconds, conf);
                     if (mergedSegments != null)
                     {
                         var updated = CloneVideoWithSegments(e.video, mergedSegments);
@@ -453,23 +461,30 @@ public static class PlaybackHookService
             string hostBase = CoreInit.Host(e.httpContext);
             string proxyPrefix = hostBase + "/proxy/";
             string style = SkipBumperService.NormalizeStyle(conf.transitionStyle);
+            string variantTag = SkipStore.BuildMediaId(currentUri.AbsoluteUri);
 
-            Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperFactory = style switch
+            Func<string, double, double, IReadOnlyList<string>, string?, string?, string?>? bumperFactory = style switch
             {
-                "card" => (cutType, _, _, _, _) =>
+                "card" => (cutType, _, _, _, _, _) =>
                 {
                     string normType = SkipBumperService.NormalizeType(cutType);
                     _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
                     return $"{hostBase}/introskip/bumper/card/{normType}.ts";
                 },
-                "blur" => (cutType, cutStart, cutEnd, sampleUris, keyLine) =>
+                "blur" => (cutType, cutStart, cutEnd, sampleUris, keyLine, initSegUri) =>
                 {
                     string normType = SkipBumperService.NormalizeType(cutType);
-                    string id = SkipBumperService.RegisterBlurSource(src.key, normType, cutStart, cutEnd, sampleUris, keyLine, conf);
+                    string id = SkipBumperService.RegisterBlurSource(src.key, normType, cutStart, cutEnd, sampleUris, keyLine, conf, initSegUri, variantTag);
                     _ = SkipBumperService.GetOrBuildCardBumperAsync(normType, conf, CancellationToken.None);
                     return $"{hostBase}/introskip/bumper/blur/{normType}.ts?id={id}";
                 },
                 _ => null
+            };
+
+            Func<string, IReadOnlyList<string>, (string url, bool dropNext)> resumeFactory = (initSegUri, lookaheadUris) =>
+            {
+                string rid = SkipBumperService.RegisterResumeSource(src.key, variantTag, initSegUri, lookaheadUris);
+                return ($"{hostBase}/introskip/resume/{rid}.ts", lookaheadUris.Count >= 2);
             };
 
             bool isMaster = playlistText.Contains("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase);
@@ -495,7 +510,8 @@ public static class PlaybackHookService
                 proxyPrefix,
                 src.key,
                 bumperFactory,
-                currentMediaId);
+                currentMediaId,
+                resumeFactory);
 
             if (!splice.IsMasterPlaylist && splice.DroppedSegments == 0)
                 return true;
@@ -564,35 +580,47 @@ public static class PlaybackHookService
 
     static void BindEpisodeUrls(string? primaryUrl, Dictionary<string, string>? quality, string epKey, string? clientUid = null)
     {
+        string? primaryMediaId = !string.IsNullOrWhiteSpace(primaryUrl) ? SkipStore.BuildMediaId(primaryUrl) : null;
         if (!string.IsNullOrWhiteSpace(primaryUrl))
-            BindProxyAndPlain(primaryUrl, epKey, clientUid);
+            BindProxyAndPlain(primaryUrl, epKey, clientUid, primaryMediaId);
 
         if (quality != null)
         {
             foreach (var qUrl in quality.Values)
             {
                 if (!string.IsNullOrWhiteSpace(qUrl))
-                    BindProxyAndPlain(qUrl, epKey, clientUid);
+                    BindProxyAndPlain(qUrl, epKey, clientUid, primaryMediaId);
             }
         }
     }
 
-    static void BindProxyAndPlain(string url, string epKey, string? clientUid = null)
+    static void BindProxyAndPlain(string url, string epKey, string? clientUid = null, string? mediaId = null)
     {
         SkipStore.BindUrl(url, epKey, clientUid);
+        if (!string.IsNullOrEmpty(mediaId))
+            SkipStore.BindMediaId(url, mediaId);
+
         int proxyIdx = url.IndexOf("/proxy/", StringComparison.OrdinalIgnoreCase);
         if (proxyIdx >= 0)
         {
             string relPath = url[proxyIdx..];
             SkipStore.BindUrl(relPath, epKey, clientUid);
+            if (!string.IsNullOrEmpty(mediaId))
+                SkipStore.BindMediaId(relPath, mediaId);
 
             string token = relPath.Length > 7 ? relPath[7..] : "";
             var dec = ProxyLink.Decrypt(token.AsSpan(), null);
             if (!string.IsNullOrWhiteSpace(dec?.uri))
             {
                 SkipStore.BindUrl(dec.uri, epKey, clientUid);
+                if (!string.IsNullOrEmpty(mediaId))
+                    SkipStore.BindMediaId(dec.uri, mediaId);
                 foreach (var alt in SplitOrLinks(dec.uri))
+                {
                     SkipStore.BindUrl(alt, epKey, clientUid);
+                    if (!string.IsNullOrEmpty(mediaId))
+                        SkipStore.BindMediaId(alt, mediaId);
+                }
             }
         }
     }
@@ -611,11 +639,12 @@ public static class PlaybackHookService
             v.title, v.method, v.url, v.headers, v.quality, v.subtitles,
             v.subtitles_call, v.hls_manifest_timeout, v.vast, segments);
 
-    static Dictionary<string, IReadOnlyList<SegmentDto>> StripSkipSegments(Dictionary<string, IReadOnlyList<SegmentDto>> existing)
+    static Dictionary<string, IReadOnlyList<SegmentDto>> StripSkipSegments(Dictionary<string, IReadOnlyList<SegmentDto>>? existing)
         => new()
         {
-            ["ad"] = existing.TryGetValue("ad", out var ads) && ads != null ? ads : new List<SegmentDto>(),
-            ["skip"] = new List<SegmentDto>()
+            ["ad"] = existing != null && existing.TryGetValue("ad", out var ads) && ads != null ? ads : new List<SegmentDto>(),
+            ["skip"] = new List<SegmentDto>(),
+            ["cut"] = new List<SegmentDto>()
         };
 
     static void IngestProviderSegments(EpisodeSourceRef src, Dictionary<string, IReadOnlyList<SegmentDto>>? segments)
@@ -669,15 +698,16 @@ public static class PlaybackHookService
         }
     }
 
-    static Dictionary<string, IReadOnlyList<SegmentDto>>? MergeSkipSegments(
-        Dictionary<string, IReadOnlyList<SegmentDto>>? existing,
+    public static List<SegmentDto> BuildClientSkipSegments(
         List<SkipInterval> intervals,
         string? currentMediaId,
-        IntroSkipConf conf)
+        double recordDurationSeconds,
+        IntroSkipConf conf,
+        IReadOnlyList<SegmentDto>? existing = null)
     {
         var skips = new List<SegmentDto>();
-        if (existing != null && existing.TryGetValue("skip", out var exSkips) && exSkips != null)
-            skips.AddRange(exSkips);
+        if (existing != null)
+            skips.AddRange(existing);
 
         bool hasMatchedAudio = !string.IsNullOrWhiteSpace(currentMediaId) &&
             intervals.Any(iv =>
@@ -690,6 +720,16 @@ public static class PlaybackHookService
                 string.Equals(iv.source, "audio", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(iv.mediaId, currentMediaId, StringComparison.OrdinalIgnoreCase))
                 continue;
+
+            if (string.Equals(iv.source, "aniskip", StringComparison.OrdinalIgnoreCase))
+            {
+                double span = iv.end - iv.start;
+                if (iv.type == "op" && ((iv.start <= 2.0 && span > 110.0) || span > 130.0))
+                    continue;
+                if (recordDurationSeconds > 0 && iv.mediaDuration > 0 &&
+                    Math.Abs(recordDurationSeconds - iv.mediaDuration) > 12.0)
+                    continue;
+            }
 
             string t = (iv.type ?? "").ToLowerInvariant();
             bool enabled = t switch
@@ -708,13 +748,27 @@ public static class PlaybackHookService
                 skips.Add(new SegmentDto(s, en));
         }
 
+        return skips.OrderBy(x => x.start).ToList();
+    }
+
+    static Dictionary<string, IReadOnlyList<SegmentDto>>? MergeSkipSegments(
+        Dictionary<string, IReadOnlyList<SegmentDto>>? existing,
+        List<SkipInterval> intervals,
+        string? currentMediaId,
+        double recordDurationSeconds,
+        IntroSkipConf conf)
+    {
+        IReadOnlyList<SegmentDto>? exSkips = null;
+        existing?.TryGetValue("skip", out exSkips);
+        var skips = BuildClientSkipSegments(intervals, currentMediaId, recordDurationSeconds, conf, exSkips);
+
         if (skips.Count == 0)
             return existing;
 
         var result = new Dictionary<string, IReadOnlyList<SegmentDto>>
         {
             ["ad"] = existing != null && existing.TryGetValue("ad", out var ads) && ads != null ? ads : new List<SegmentDto>(),
-            ["skip"] = skips.OrderBy(x => x.start).ToList()
+            ["skip"] = skips
         };
         return result;
     }

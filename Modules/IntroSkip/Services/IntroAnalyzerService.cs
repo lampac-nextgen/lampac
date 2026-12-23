@@ -44,6 +44,9 @@ public static class IntroAnalyzerService
     public static IReadOnlyList<JobInfo> GetActiveJobs()
         => ActiveJobs.Values.OrderByDescending(j => j.startedAtUtc).ToList();
 
+    public static bool IsJobActive(string? key)
+        => !string.IsNullOrWhiteSpace(key) && ActiveJobs.ContainsKey(key);
+
     static bool NeedsAnalysis(EpisodeSkipRecord? existing, EpisodeSourceRef src, IntroSkipConf conf)
     {
         if (existing == null || existing.status is not ("ready" or "manual"))
@@ -52,10 +55,24 @@ public static class IntroAnalyzerService
         if (existing.status == "manual")
             return false;
 
+        if (conf.useAudioFingerprint && conf.preferAudioOverAniSkip)
+        {
+            string? mediaId = SkipStore.ResolveMediaId(src.streamUrl);
+            if (string.IsNullOrEmpty(mediaId))
+            {
+                if (!existing.intervals.Any(i => string.Equals(i.source, "audio", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            else if (!SkipStore.HasAudioVerifiedForMedia(existing, mediaId))
+            {
+                return true;
+            }
+        }
+
         if (conf.ShouldCutStream && conf.cutOnlyAudioVerified && conf.useAudioFingerprint)
         {
             string? mediaId = SkipStore.ResolveMediaId(src.streamUrl);
-            if (!string.IsNullOrEmpty(mediaId) && !SkipStore.HasAudioVerifiedForMedia(existing, mediaId))
+            if (string.IsNullOrEmpty(mediaId) || !SkipStore.HasAudioVerifiedForMedia(existing, mediaId))
                 return true;
         }
 
@@ -163,35 +180,17 @@ public static class IntroAnalyzerService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(300));
             var intervals = force ? new List<SkipInterval>() : new List<SkipInterval>(rec.intervals);
-
-            bool hasAniSkip = intervals.Any(i => string.Equals(i.source, "aniskip", StringComparison.OrdinalIgnoreCase));
-            if (conf.useAniSkip && !hasAniSkip && (src.isAnime || !string.IsNullOrWhiteSpace(src.tmdbId) || !string.IsNullOrWhiteSpace(src.imdbId)))
-            {
-                job.state = "aniskip";
-                int? malId = rec.malId ?? await AniSkipService.ResolveMalIdAsync(src.showKey, src.tmdbId, src.imdbId, cts.Token).ConfigureAwait(false);
-                if (malId.HasValue)
-                {
-                    rec.malId = malId;
-                    var ani = await AniSkipService.FetchSkipTimesAsync(malId.Value, src.episode, rec.durationSeconds, cts.Token).ConfigureAwait(false);
-                    if (ani.Count > 0)
-                        intervals.AddRange(ani);
-                }
-            }
 
             string? curMediaId = SkipStore.ResolveMediaId(src.streamUrl);
             bool needVerifiedCutAudio = conf.ShouldCutStream && conf.cutOnlyAudioVerified &&
                 (string.IsNullOrEmpty(curMediaId) || !SkipStore.HasAudioVerifiedForMedia(rec, curMediaId));
 
-            bool needAudio = conf.useAudioFingerprint &&
-                             (intervals.Count == 0 ||
-                              conf.preferAudioOverAniSkip ||
-                              needVerifiedCutAudio ||
-                              (conf.skipOpening && !intervals.Any(i => i.type == "op")) ||
-                              (conf.skipEnding && !intervals.Any(i => i.type == "ed")));
+            bool preferAudio = conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified);
+            bool runAudioFirst = conf.useAudioFingerprint && (preferAudio || rec.durationSeconds <= 0);
 
-            if (needAudio)
+            async Task RunAudioAsync()
             {
                 var neighbor = SkipStore.FindNeighbor(src);
                 if (neighbor != null)
@@ -203,15 +202,78 @@ public static class IntroAnalyzerService
                     if (audioResult.durationA > 0)
                         rec.durationSeconds = audioResult.durationA;
 
-                    if (audioResult.ranAudioA && !string.IsNullOrEmpty(audioResult.mediaIdA))
-                        rec.audioVerifiedMediaId = audioResult.mediaIdA;
-
-                    bool preferAudio = conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified);
                     MergeIntervals(intervals, audioResult.intervalsA, preferAudio);
 
-                    if (audioResult.intervalsB.Count > 0 || (audioResult.ranAudioB && !string.IsNullOrEmpty(audioResult.mediaIdB)))
-                        SaveNeighborAudioResult(neighbor, audioResult.intervalsB, audioResult.durationB, audioResult.mediaIdB, audioResult.ranAudioB, conf);
+                    if (audioResult.intervalsB.Count > 0)
+                        SaveNeighborAudioResult(neighbor, audioResult.intervalsB, audioResult.durationB, audioResult.mediaIdB, conf);
+
+                    bool gotFullMatch = (!conf.skipOpening || intervals.Any(i => i.type == "op" && i.source == "audio")) &&
+                                        (!conf.skipEnding || intervals.Any(i => i.type == "ed" && i.source == "audio"));
+                    if (!gotFullMatch)
+                    {
+                        var altNeighbor = SkipStore.GetSeasonEpisodes(src.showKey, src.plugin, src.voice, src.season)
+                            .Where(x => x.episode != src.episode && x.episode != neighbor.episode)
+                            .OrderBy(x => Math.Abs(x.episode - src.episode))
+                            .FirstOrDefault();
+                        if (altNeighbor != null)
+                        {
+                            job.detail = $"E{src.episode} vs E{altNeighbor.episode}";
+                            var altResult = await AnalyzePairByAudioAsync(src, altNeighbor, conf, cts.Token).ConfigureAwait(false);
+                            if (altResult.durationA > 0)
+                                rec.durationSeconds = altResult.durationA;
+                            MergeIntervals(intervals, altResult.intervalsA, preferAudio);
+                            if (altResult.intervalsB.Count > 0)
+                                SaveNeighborAudioResult(altNeighbor, altResult.intervalsB, altResult.durationB, altResult.mediaIdB, conf);
+                        }
+                    }
+
+                    if (audioResult.ranAudioA && !string.IsNullOrEmpty(audioResult.mediaIdA))
+                        rec.audioVerifiedMediaId = audioResult.mediaIdA;
                 }
+            }
+
+            if (runAudioFirst)
+                await RunAudioAsync().ConfigureAwait(false);
+
+            bool hasAniSkip = intervals.Any(i => string.Equals(i.source, "aniskip", StringComparison.OrdinalIgnoreCase));
+            bool missingOpOrEd = (conf.skipOpening && !intervals.Any(i => i.type == "op")) ||
+                                 (conf.skipEnding && !intervals.Any(i => i.type == "ed"));
+            if (conf.useAniSkip && !hasAniSkip && (!runAudioFirst || missingOpOrEd || conf.skipRecap) &&
+                (src.isAnime || !string.IsNullOrWhiteSpace(src.tmdbId) || !string.IsNullOrWhiteSpace(src.imdbId)))
+            {
+                job.state = "aniskip";
+                int? malId = rec.malId ?? await AniSkipService.ResolveMalIdAsync(src.showKey, src.tmdbId, src.imdbId, cts.Token).ConfigureAwait(false);
+                if (malId.HasValue)
+                {
+                    rec.malId = malId;
+                    var ani = await AniSkipService.FetchSkipTimesAsync(malId.Value, src.episode, rec.durationSeconds, cts.Token).ConfigureAwait(false);
+                    foreach (var iv in ani)
+                    {
+                        if (intervals.Any(x => x.type.Equals(iv.type, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        if (intervals.Any(x => Math.Min(x.end, iv.end) - Math.Max(x.start, iv.start) > 5.0))
+                            continue;
+                        intervals.Add(iv);
+                    }
+                }
+            }
+
+            bool needAudio = !runAudioFirst && conf.useAudioFingerprint &&
+                             (intervals.Count == 0 ||
+                              preferAudio ||
+                              needVerifiedCutAudio ||
+                              (conf.skipOpening && !intervals.Any(i => i.type == "op")) ||
+                              (conf.skipEnding && !intervals.Any(i => i.type == "ed")));
+
+            if (needAudio)
+                await RunAudioAsync().ConfigureAwait(false);
+
+            if (rec.durationSeconds > 0)
+            {
+                intervals.RemoveAll(iv =>
+                    string.Equals(iv.source, "aniskip", StringComparison.OrdinalIgnoreCase) &&
+                    iv.mediaDuration > 0 &&
+                    Math.Abs(iv.mediaDuration - rec.durationSeconds) > 12.0);
             }
 
             rec.intervals = intervals.OrderBy(i => i.start).ToList();
@@ -274,9 +336,11 @@ public static class IntroAnalyzerService
         List<SkipInterval> audioB,
         double durationB,
         string? mediaIdB,
-        bool ranAudioB,
         IntroSkipConf conf)
     {
+        if (audioB.Count == 0)
+            return;
+
         var nRec = SkipStore.GetRecord(neighbor.key);
         if (nRec != null && nRec.status == "manual")
             return;
@@ -297,7 +361,7 @@ public static class IntroAnalyzerService
         if (durationB > 0)
             nRec.durationSeconds = durationB;
 
-        if (ranAudioB && !string.IsNullOrEmpty(mediaIdB))
+        if (!string.IsNullOrEmpty(mediaIdB))
             nRec.audioVerifiedMediaId = mediaIdB;
 
         bool preferAudio = conf.preferAudioOverAniSkip || (conf.ShouldCutStream && conf.cutOnlyAudioVerified);
@@ -353,6 +417,7 @@ public static class IntroAnalyzerService
                     fpA, fpB, conf.minMatchSeconds, conf.maxMatchSeconds, conf.fingerprintSimilarityThreshold);
                 if (match != null)
                 {
+                    match = await ExtendOpeningAsync(prepA, prepB, match, conf, ct).ConfigureAwait(false);
                     resA.Add(new SkipInterval
                     {
                         type = "op",
@@ -447,6 +512,44 @@ public static class IntroAnalyzerService
         return (resA, resB, durA, durB, mediaIdA, mediaIdB, ranAudioA, ranAudioB);
     }
 
+    static async Task<FingerprintMatch> ExtendOpeningAsync(
+        PreparedMedia mediaA,
+        PreparedMedia mediaB,
+        FingerprintMatch match,
+        IntroSkipConf conf,
+        CancellationToken ct)
+    {
+        var framesATask = ExtractSegmentFramesAsync(mediaA, match.EndA + 30, conf, ct);
+        var framesBTask = ExtractSegmentFramesAsync(mediaB, match.EndB + 30, conf, ct);
+        await Task.WhenAll(framesATask, framesBTask).ConfigureAwait(false);
+
+        byte[]? framesA = await framesATask.ConfigureAwait(false);
+        byte[]? framesB = await framesBTask.ConfigureAwait(false);
+        return framesA != null && framesB != null
+            ? VisualBoundaryService.Extend(framesA, framesB, match)
+            : match;
+    }
+
+    static async Task<byte[]?> ExtractSegmentFramesAsync(PreparedMedia media, double seconds, IntroSkipConf conf, CancellationToken ct)
+    {
+        if (!media.IsHls || string.IsNullOrEmpty(media.RawPlaylist) || media.PlaylistBaseUri == null)
+            return await VisualBoundaryService.ExtractFramesAsync(media.Url, seconds, conf, ct).ConfigureAwait(false);
+
+        var (tmpPath, _, _) = HlsSplicerService.BuildLocalSlicePlaylist(
+            media.RawPlaylist, media.PlaylistBaseUri, false, seconds, media.DecryptLink, null);
+        if (string.IsNullOrEmpty(tmpPath))
+            return null;
+
+        try
+        {
+            return await VisualBoundaryService.ExtractFramesAsync(tmpPath, seconds, conf, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { File.Delete(tmpPath); } catch { }
+        }
+    }
+
     record PreparedMedia(string Url, bool IsHls, string? RawPlaylist, Uri? PlaylistBaseUri, ProxyLinkModel? DecryptLink, double totalDuration);
 
     static async Task<PreparedMedia> PrepareMediaInputAsync(string streamUrl, CancellationToken ct)
@@ -480,7 +583,8 @@ public static class IntroAnalyzerService
                     }
                 }
 
-                return new PreparedMedia(localUrl, true, text, finalUri, null, 0);
+                double totalDur = HlsSplicerService.ComputePlaylistDuration(text);
+                return new PreparedMedia(localUrl, true, text, finalUri, null, totalDur);
             }
         }
 
@@ -546,6 +650,7 @@ public static class IntroAnalyzerService
             }
 
             using var req = new HttpRequestMessage(HttpMethod.Get, localCall);
+            req.Headers.TryAddWithoutValidation("X-IntroSkip-Bypass", "1");
             if (!string.IsNullOrEmpty(ep.cookieHeader))
                 req.Headers.TryAddWithoutValidation("Cookie", ep.cookieHeader);
 

@@ -25,6 +25,7 @@
   var state = {
     enabled: readLampaAutoSkip(),
     serverEnabled: true,
+    serverWillCut: false,
     showUiToggle: true
   };
 
@@ -80,6 +81,7 @@
   function applyServerPayload(json) {
     if (!json || typeof json !== 'object') return;
     if (typeof json.serverEnabled === 'boolean') state.serverEnabled = json.serverEnabled;
+    if (typeof json.serverWillCut === 'boolean') state.serverWillCut = json.serverWillCut;
     if (typeof json.showUiToggle === 'boolean') state.showUiToggle = json.showUiToggle;
     if (typeof json.enabled === 'boolean') {
       state.enabled = json.enabled;
@@ -124,6 +126,7 @@
           var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
           if (json && typeof json === 'object') {
             if (typeof json.serverEnabled === 'boolean') state.serverEnabled = json.serverEnabled;
+            if (typeof json.serverWillCut === 'boolean') state.serverWillCut = json.serverWillCut;
             if (typeof json.showUiToggle === 'boolean') state.showUiToggle = json.showUiToggle;
             var localEnabled = readLampaAutoSkip();
             state.enabled = localEnabled;
@@ -219,15 +222,118 @@
       });
     }
 
-    if (Lampa.Player && Lampa.Player.listener && Lampa.Player.listener.follow) {
-      Lampa.Player.listener.follow('create', function (e) {
-        if (!e || !e.data) return;
-        var url = String(e.data.url || '');
-        if (state.enabled && url.indexOf('/proxy/') !== -1) {
-          if (e.data.segments && Array.isArray(e.data.segments.skip)) {
-            e.data.segments.skip = [];
+    var activePoller = null;
+    var activeSkipWatch = null;
+
+    function clearPlayerHooks() {
+      if (activePoller) {
+        clearInterval(activePoller);
+        activePoller = null;
+      }
+      activeSkipWatch = null;
+    }
+
+    function setupClientFallbackSkip(skipList) {
+      if (!Array.isArray(skipList) || !skipList.length) return;
+      var prev = activeSkipWatch || [];
+      var items = skipList.map(function (s) {
+        var st = Number(s.start) || 0;
+        var en = Number(s.end) || 0;
+        var already = false;
+        for (var p = 0; p < prev.length; p++) {
+          if (prev[p].skipped && Math.min(prev[p].end, en) - Math.max(prev[p].start, st) > 5) {
+            already = true;
+            break;
           }
         }
+        return { start: st, end: en, skipped: already };
+      }).filter(function (s) { return s.end > s.start + 3; });
+      if (!items.length) return;
+      activeSkipWatch = items;
+    }
+
+    if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener && Lampa.PlayerVideo.listener.follow) {
+      Lampa.PlayerVideo.listener.follow('timeupdate', function (e) {
+        if (!activeSkipWatch || !state.enabled) return;
+        if (Lampa.Storage && Lampa.Storage.get(LAMPA_SKIP_KEY, 'auto') !== 'auto') return;
+        var cur = Number(e && e.current) || 0;
+        var v = Lampa.PlayerVideo.video && Lampa.PlayerVideo.video();
+        if (!v || !cur) return;
+        var dur = Number(v.duration) || 0;
+        for (var i = 0; i < activeSkipWatch.length; i++) {
+          var seg = activeSkipWatch[i];
+          if (seg.skipped) continue;
+          if (cur >= seg.start && cur < seg.end - 1) {
+            seg.skipped = true;
+            var target = dur > 0 ? Math.min(dur, seg.end) : seg.end;
+            v.currentTime = target;
+            if (Lampa.Bell && Lampa.Bell.push && Lampa.Lang) {
+              Lampa.Bell.push({
+                text: Lampa.Lang.translate('player_segments_skiped'),
+                icon: Lampa.Template && Lampa.Template.string ? Lampa.Template.string('icon_viewed') : ''
+              });
+            }
+            break;
+          }
+        }
+      });
+    }
+
+    function pollSegmentsAndApply(url, expectedEp, startedAlreadyCut) {
+      clearPlayerHooks();
+      if (startedAlreadyCut || !url || String(url).indexOf('/proxy/') === -1) return;
+      var attempts = 0;
+      activePoller = setInterval(function () {
+        attempts++;
+        if (attempts > 30 || !Lampa.Player || !Lampa.Player.playdata) {
+          if (activePoller) { clearInterval(activePoller); activePoller = null; }
+          return;
+        }
+        var cur = Lampa.Player.playdata();
+        if (!cur || (expectedEp && cur.episode && cur.episode !== expectedEp)) {
+          if (activePoller) { clearInterval(activePoller); activePoller = null; }
+          return;
+        }
+        var net = new Lampa.Reguest();
+        net.silent(
+          account(API_BASE + '/introskip/api/segments?url=' + encodeURIComponent(String(url))),
+          function (resp) {
+            try {
+              var json = typeof resp === 'string' ? JSON.parse(resp) : resp;
+              if (!json || typeof json !== 'object') return;
+              if (Array.isArray(json.skip) && json.skip.length > 0) {
+                var pd = Lampa.Player.playdata();
+                if (!pd || (expectedEp && pd.episode && pd.episode !== expectedEp)) return;
+                var segPayload = { ad: (pd.segments && pd.segments.ad) || [], skip: json.skip };
+                if (json.durationMs > 0) segPayload.duration_ms = json.durationMs;
+                pd.segments = segPayload;
+                setupClientFallbackSkip(json.skip);
+              }
+              if (json.status === 'ready' || json.status === 'none' || json.status === 'error' || json.status === 'manual' || json.status === 'disabled') {
+                if (activePoller && !json.analyzing) { clearInterval(activePoller); activePoller = null; }
+              }
+            } catch (err) {}
+          },
+          function () {}
+        );
+      }, 3000);
+    }
+
+    if (Lampa.Player && Lampa.Player.listener && Lampa.Player.listener.follow) {
+      Lampa.Player.listener.follow('start', function (data) {
+        clearPlayerHooks();
+        if (!data || !data.url) return;
+        var startedCut = Boolean(data.segments && Array.isArray(data.segments.cut));
+        var initialSkips = data.segments && Array.isArray(data.segments.skip) ? data.segments.skip : [];
+        if (initialSkips.length > 0) {
+          activeSkipWatch = initialSkips.map(function (s) {
+            return { start: Number(s.start) || 0, end: Number(s.end) || 0, skipped: true };
+          });
+        }
+        pollSegmentsAndApply(data.url, data.episode, startedCut);
+      });
+      Lampa.Player.listener.follow('destroy', function () {
+        clearPlayerHooks();
       });
     }
 

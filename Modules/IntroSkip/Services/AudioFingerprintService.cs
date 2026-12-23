@@ -383,6 +383,9 @@ public static class AudioFingerprintService
         double bestScore = 0;
         double[] diagSim = new double[Math.Max(lenA, lenB)];
         bool[] diagActive = new bool[Math.Max(lenA, lenB)];
+        int subMinFrames = Math.Max(4, (int)Math.Floor(5.0 / fpA.FrameDurationSeconds));
+        int maxBridgeFrames = Math.Max(maxGapFrames, (int)Math.Round(6.0 / fpA.FrameDurationSeconds));
+        var lagRuns = new List<(int start, int end)>(8);
 
         foreach (int lag in candidateLags)
         {
@@ -413,11 +416,38 @@ public static class AudioFingerprintService
             if (activeTotal < minFrames / 2)
                 continue;
 
+            lagRuns.Clear();
             double winSum = 0;
             int winActive = 0;
             int runStart = -1;
             int runLastGood = -1;
             int gap = 0;
+
+            void CollectSubRun(int rs, int re)
+            {
+                while (rs < re && (!diagActive[rs] || diagSim[rs] < similarityThreshold - 0.08))
+                    rs++;
+                while (re > rs && (!diagActive[re] || diagSim[re] < similarityThreshold - 0.08))
+                    re--;
+
+                int len = re - rs + 1;
+                if (len < subMinFrames)
+                    return;
+
+                double sum = 0;
+                int act = 0;
+                for (int m = rs; m <= re; m++)
+                {
+                    if (diagActive[m])
+                    {
+                        sum += diagSim[m];
+                        act++;
+                    }
+                }
+
+                if (act >= subMinFrames * 0.6 && sum / act >= similarityThreshold)
+                    lagRuns.Add((rs, re));
+            }
 
             for (int k = 0; k < span; k++)
             {
@@ -452,6 +482,7 @@ public static class AudioFingerprintService
                     gap++;
                     if (gap > maxGapFrames || k == span - 1)
                     {
+                        CollectSubRun(runStart, runLastGood);
                         EvaluateCandidate(
                             fpA, fpB, bands,
                             runStart, runLastGood, startI, lag, minFrames, maxFrames,
@@ -466,11 +497,36 @@ public static class AudioFingerprintService
 
             if (runStart >= 0)
             {
+                CollectSubRun(runStart, runLastGood);
                 EvaluateCandidate(
                     fpA, fpB, bands,
                     runStart, runLastGood, startI, lag, minFrames, maxFrames,
                     diagSim, diagActive, fpA.FrameDurationSeconds, similarityThreshold,
                     ref best, ref bestScore);
+            }
+
+            if (lagRuns.Count >= 2)
+            {
+                int mStart = lagRuns[0].start;
+                int mEnd = lagRuns[0].end;
+                for (int r = 1; r < lagRuns.Count; r++)
+                {
+                    var cur = lagRuns[r];
+                    if (cur.start - mEnd <= maxBridgeFrames && (cur.end - mStart + 1) <= maxFrames)
+                    {
+                        mEnd = cur.end;
+                        EvaluateCandidate(
+                            fpA, fpB, bands,
+                            mStart, mEnd, startI, lag, minFrames, maxFrames,
+                            diagSim, diagActive, fpA.FrameDurationSeconds, similarityThreshold,
+                            ref best, ref bestScore);
+                    }
+                    else
+                    {
+                        mStart = cur.start;
+                        mEnd = cur.end;
+                    }
+                }
             }
         }
 

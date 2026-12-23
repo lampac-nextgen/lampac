@@ -59,6 +59,28 @@ public class IntroSkipClientController : BaseController
         return PhysicalFile(Path.GetFullPath(filePath), "video/mp2t", enableRangeProcessing: true);
     }
 
+    [AllowAnonymous]
+    [HttpGet]
+    [HttpHead]
+    [Route("/introskip/resume/{id}.ts")]
+    public async Task<IActionResult> ResumeSegment(string id, CancellationToken ct)
+    {
+        byte[]? bytes = await SkipBumperService.ResolveResumeSegmentBytesAsync(id, ct).ConfigureAwait(false);
+        if (bytes == null || bytes.Length == 0)
+            return NotFound();
+
+        Response.Headers["Cache-Control"] = "public, max-age=600";
+        Response.Headers["Access-Control-Allow-Origin"] = "*";
+        Response.Headers["PX-IntroSkip-Resume"] = id;
+        if (HttpMethods.IsHead(Request.Method))
+        {
+            Response.ContentType = "video/mp2t";
+            Response.ContentLength = bytes.Length;
+            return Ok();
+        }
+        return File(bytes, "video/mp2t");
+    }
+
     [HttpGet]
     [Route("/introskip/api/client-pref")]
     public ActionResult GetClientPref([FromQuery] string? uid)
@@ -76,7 +98,56 @@ public class IntroSkipClientController : BaseController
             uid = resolvedUid,
             enabled = effectiveEnabled,
             serverEnabled,
+            serverWillCut = ModInit.conf.ShouldCutStream,
             showUiToggle = ModInit.conf.showUiToggle
+        }, JsonSettings), "application/json; charset=utf-8");
+    }
+
+    [HttpGet]
+    [Route("/introskip/api/segments")]
+    public ActionResult GetSegments([FromQuery] string? url, [FromQuery] string? uid)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return Content("{\"status\":\"none\"}", "application/json; charset=utf-8");
+
+        string? resolvedUid = !string.IsNullOrWhiteSpace(uid)
+            ? uid.Trim()
+            : PlaybackHookService.ResolveClientUid(HttpContext, url);
+
+        var conf = SkipStore.ResolveConfForClient(ModInit.conf, resolvedUid);
+        if (!conf.enable || conf.mode == "off")
+            return Content("{\"status\":\"off\"}", "application/json; charset=utf-8");
+
+        string? epKey = SkipStore.ResolveEpisodeKeyByUrl(url);
+        if (string.IsNullOrEmpty(epKey) && Uri.TryCreate(url, UriKind.Absolute, out var absUri))
+            epKey = SkipStore.ResolveEpisodeKeyByUrl(absUri.PathAndQuery);
+
+        if (string.IsNullOrEmpty(epKey))
+            return Content("{\"status\":\"unknown\"}", "application/json; charset=utf-8");
+
+        var rec = SkipStore.GetRecord(epKey);
+        if (rec == null)
+        {
+            bool jobRunning = IntroAnalyzerService.IsJobActive(epKey);
+            return Content(JsonConvert.SerializeObject(new { status = "pending", analyzing = jobRunning }, JsonSettings), "application/json; charset=utf-8");
+        }
+        if (rec.disabled)
+            return Content("{\"status\":\"disabled\"}", "application/json; charset=utf-8");
+
+        string? mediaId = SkipStore.ResolveMediaId(url);
+        bool willCut = conf.ShouldCutStream &&
+                       url.Contains("/proxy/", StringComparison.OrdinalIgnoreCase) &&
+                       SkipStore.HasCuttableIntervals(rec, mediaId, rec.durationSeconds, conf);
+
+        bool analyzing = IntroAnalyzerService.IsJobActive(epKey);
+        var skips = PlaybackHookService.BuildClientSkipSegments(rec.intervals, mediaId, rec.durationSeconds, conf);
+        return Content(JsonConvert.SerializeObject(new
+        {
+            status = rec.status,
+            analyzing,
+            willCut,
+            durationMs = rec.durationSeconds > 0 ? (int)Math.Round(rec.durationSeconds * 1000) : 0,
+            skip = skips
         }, JsonSettings), "application/json; charset=utf-8");
     }
 

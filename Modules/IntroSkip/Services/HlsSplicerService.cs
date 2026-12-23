@@ -14,7 +14,7 @@ public record HlsSegmentEntry(double Start, double Duration, string RawUri, stri
 
 public record EffectiveCut(double Start, double End, string Type);
 
-public record BumperSampleBatch(string Type, double CutStart, double CutEnd, List<string> SegmentUris, string? KeyLine);
+public record BumperSampleBatch(string Type, double CutStart, double CutEnd, List<string> SegmentUris, string? KeyLine, string? InitSegmentUri = null);
 
 public record HlsSpliceResult(
     string PlaylistText,
@@ -36,8 +36,9 @@ public static class HlsSplicerService
         ProxyLinkModel? decryptLink,
         string? proxyPrefix,
         string? episodeKeyForVariants = null,
-        Func<string, double, double, IReadOnlyList<string>, string?, string?>? bumperUrlFactory = null,
-        string? mediaIdForVariants = null)
+        Func<string, double, double, IReadOnlyList<string>, string?, string?, string?>? bumperUrlFactory = null,
+        string? mediaIdForVariants = null,
+        Func<string, IReadOnlyList<string>, (string url, bool dropNext)>? resumeSegmentUrlFactory = null)
     {
         var lines = rawPlaylist.Replace("\r\n", "\n").Split('\n');
         bool isMaster = lines.Any(l => l.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase));
@@ -110,14 +111,21 @@ public static class HlsSplicerService
         EffectiveCut? droppedCut = null;
         string? keyLineDuringDrop = null;
         var droppedSegUrls = new List<string>();
+        string? firstPlainSegUrl = null;
         string transitionStyle = SkipBumperService.NormalizeStyle(conf.transitionStyle);
         double bumperDur = SkipBumperService.ClampDuration(conf);
 
-        foreach (var seg in segments)
+        for (int i = 0; i < segments.Count; i++)
         {
+            var seg = segments[i];
             string segUrl = decryptLink != null && !string.IsNullOrEmpty(proxyPrefix)
                 ? ProxyLink.Encrypt(seg.ResolvedUri, decryptLink, prefix: [proxyPrefix])
                 : seg.ResolvedUri;
+
+            bool segEncrypted = IsEncryptedKeyLine(activeKeyLine) ||
+                                seg.PrefixLines.Any(p => p.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase) && IsEncryptedKeyLine(p));
+            if (firstPlainSegUrl == null && !segEncrypted)
+                firstPlainSegUrl = segUrl;
 
             EffectiveCut? matchedCut = FindDroppedCut(seg.Start, seg.Start + seg.Duration, effectiveCuts);
             if (matchedCut != null)
@@ -161,7 +169,8 @@ public static class HlsSplicerService
                         droppedCut.Start,
                         droppedCut.End,
                         sampleUris,
-                        IsEncryptedKeyLine(keyLineDuringDrop) ? keyLineDuringDrop : null);
+                        IsEncryptedKeyLine(keyLineDuringDrop) ? keyLineDuringDrop : null,
+                        firstPlainSegUrl);
                 }
 
                 if (!string.IsNullOrEmpty(bumperUrl))
@@ -189,8 +198,55 @@ public static class HlsSplicerService
                     sb.Append("#EXT-X-DISCONTINUITY\n");
                 }
 
+                bool skipNextSeg = false;
+                if (!segEncrypted &&
+                    resumeSegmentUrlFactory != null &&
+                    !seg.PrefixLines.Any(p => p.StartsWith("#EXT-X-BYTERANGE:", StringComparison.OrdinalIgnoreCase) ||
+                                              p.StartsWith("#EXT-X-MAP:", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var lookahead = new List<string> { segUrl };
+                    if (i + 1 < segments.Count)
+                    {
+                        var nextSeg = segments[i + 1];
+                        if (FindDroppedCut(nextSeg.Start, nextSeg.Start + nextSeg.Duration, effectiveCuts) == null &&
+                            !nextSeg.PrefixLines.Any(p => p.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase) && IsEncryptedKeyLine(p)))
+                        {
+                            string nextUrl = decryptLink != null && !string.IsNullOrEmpty(proxyPrefix)
+                                ? ProxyLink.Encrypt(nextSeg.ResolvedUri, decryptLink, prefix: [proxyPrefix])
+                                : nextSeg.ResolvedUri;
+                            lookahead.Add(nextUrl);
+                        }
+                    }
+
+                    var (resumedUrl, dropNext) = resumeSegmentUrlFactory(firstPlainSegUrl ?? segUrl, lookahead);
+                    segUrl = resumedUrl;
+                    if (dropNext && lookahead.Count >= 2)
+                    {
+                        double combinedDur = seg.Duration + segments[i + 1].Duration;
+                        for (int pi = 0; pi < seg.PrefixLines.Count; pi++)
+                        {
+                            if (seg.PrefixLines[pi].StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+                                seg.PrefixLines[pi] = $"#EXTINF:{combinedDur.ToString("0.000", CultureInfo.InvariantCulture)},";
+                        }
+                        skipNextSeg = true;
+                    }
+                }
+
                 previousWasDropped = false;
                 droppedSegUrls.Clear();
+
+                keptAny = true;
+                foreach (var p in seg.PrefixLines)
+                {
+                    if (p.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase))
+                        activeKeyLine = p;
+                    sb.Append(p).Append('\n');
+                }
+                sb.Append(segUrl).Append('\n');
+
+                if (skipNextSeg)
+                    i++;
+                continue;
             }
 
             keptAny = true;
@@ -313,7 +369,7 @@ public static class HlsSplicerService
         sb.Append("#EXT-X-ENDLIST\n");
 
         string tmpPath = Path.Combine(Path.GetTempPath(), $"introskip_{Guid.NewGuid():N}.m3u8");
-        File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
+        File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));
         return (tmpPath, sliceOffset, cursor);
     }
 
@@ -437,7 +493,7 @@ public static class HlsSplicerService
             if (!enabled)
                 continue;
 
-            double s = iv.start + pad;
+            double s = iv.start <= 0 ? 0 : iv.start + pad;
             double e = iv.end - pad;
 
             if (t == "ed" && !conf.leavePostCredits && totalDuration > 0)
@@ -503,6 +559,7 @@ public static class HlsSplicerService
         string? dropKey = null;
         var batch = new List<string>();
 
+        string? firstPlainResolved = null;
         foreach (var seg in segments)
         {
             foreach (var p in seg.PrefixLines)
@@ -510,6 +567,9 @@ public static class HlsSplicerService
                 if (p.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase))
                     activeKey = p;
             }
+
+            if (firstPlainResolved == null && !IsEncryptedKeyLine(activeKey))
+                firstPlainResolved = seg.ResolvedUri;
 
             var matched = FindDroppedCut(seg.Start, seg.Start + seg.Duration, cuts);
             if (matched != null)
@@ -530,7 +590,8 @@ public static class HlsSplicerService
                     curCut.Start,
                     curCut.End,
                     PickSampleSegments(batch, 2),
-                    IsEncryptedKeyLine(dropKey) ? dropKey : null));
+                    IsEncryptedKeyLine(dropKey) ? dropKey : null,
+                    firstPlainResolved));
                 inDrop = false;
                 batch.Clear();
             }
@@ -550,12 +611,16 @@ public static class HlsSplicerService
             if (segStart >= c.Start && segEnd <= c.End)
                 return c;
 
-            if (segLen > 6.5)
-            {
-                double overlap = Math.Min(segEnd, c.End) - Math.Max(segStart, c.Start);
-                if (overlap > 0 && overlap / segLen >= 0.80)
-                    return c;
-            }
+            double overlap = Math.Min(segEnd, c.End) - Math.Max(segStart, c.Start);
+            if (overlap <= 0)
+                continue;
+
+            bool touchesCutStart = segStart < c.Start && segEnd <= c.End;
+            if (touchesCutStart && (c.Start - segStart) <= 1.8 && overlap >= segLen * 0.65)
+                return c;
+
+            if (segLen > 6.5 && overlap / segLen >= 0.80)
+                return c;
         }
 
         return null;

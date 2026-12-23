@@ -117,10 +117,22 @@ public static class AniSkipService
                 if (normType == null)
                     continue;
 
+                double refLen = item["episodeLength"]?.Value<double>() ?? 0;
+                if (episodeLengthSeconds > 0 && refLen > 0 && Math.Abs(episodeLengthSeconds - refLen) > 12.0)
+                    continue;
+
                 var interval = item["interval"];
                 double start = interval?["startTime"]?.Value<double>() ?? -1;
                 double end = interval?["endTime"]?.Value<double>() ?? -1;
                 if (start < 0 || end <= start + 3)
+                    continue;
+
+                double span = end - start;
+                if (normType == "op" && ((start <= 2.0 && span > 110.0) || span > 130.0 || (refLen > 0 && start > refLen * 0.6)))
+                    continue;
+                if (normType == "ed" && ((refLen > 0 && start < refLen * 0.5) || span > 160.0))
+                    continue;
+                if (normType == "recap" && span > 120.0)
                     continue;
 
                 var candidate = new SkipInterval
@@ -129,7 +141,8 @@ public static class AniSkipService
                     start = Math.Round(start, 2),
                     end = Math.Round(end, 2),
                     source = "aniskip",
-                    confidence = 0.95
+                    confidence = 0.95,
+                    mediaDuration = refLen > 0 ? Math.Round(refLen, 2) : 0
                 };
 
                 if (!byType.TryGetValue(normType, out var existing) || (exact && !existing.exact))

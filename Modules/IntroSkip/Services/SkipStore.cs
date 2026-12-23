@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace IntroSkip.Services;
 
@@ -339,6 +340,8 @@ public static class SkipStore
         "x-amz-security-token", "x-amz-signedheaders", "x-amz-algorithm"
     };
 
+    static readonly Regex SignedPathSegment = new(@"/[0-9a-z]{16,}(:|%3a)\d{10}((:|%3a)[^/]*)?/", RegexOptions.Compiled);
+
     public static string BuildMediaId(string? url)
     {
         if (string.IsNullOrWhiteSpace(url))
@@ -365,7 +368,7 @@ public static class SkipStore
              s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
             Uri.TryCreate(s, UriKind.Absolute, out var uri))
         {
-            string path = uri.AbsolutePath.Trim().ToLowerInvariant();
+            string path = SignedPathSegment.Replace(uri.AbsolutePath.Trim().ToLowerInvariant(), "/");
             string query = uri.Query.TrimStart('?');
             if (string.IsNullOrEmpty(query))
             {
