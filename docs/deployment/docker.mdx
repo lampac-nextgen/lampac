@@ -15,8 +15,10 @@ Lampac NextGen распространяется как готовый Docker-о�
     ```
   </Step>
   <Step title="Создайте директории для данных">
+    Подготовьте директории для конфигурации, плагинов, кеша и баз данных.
+
     ```bash
-    mkdir -p lampac-docker/config lampac-docker/plugins
+    mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
     ```
   </Step>
   <Step title="Скопируйте пример конфигурации">
@@ -44,6 +46,10 @@ Lampac NextGen распространяется как готовый Docker-о�
     Сервер станет доступен на порту **9118**.
   </Step>
 </Steps>
+
+<Note>
+  Контейнер работает от непривилегированного пользователя `lampac` (uid 1000). Каталоги `lampac-docker/cache` и `lampac-docker/database` должны принадлежать этому uid — иначе контейнер не сможет создать файлы БД и кеша и упадёт с `SQLite Error 14: unable to open database file`. Если ваш пользователь на хосте не имеет uid 1000, выполните `sudo chown 1000:1000 lampac-docker/cache lampac-docker/database`.
+</Note>
 
 ## Тома
 
