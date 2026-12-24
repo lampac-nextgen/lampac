@@ -13,12 +13,12 @@ keywords: ["Lampac установка", "Docker Compose", "Lampa plugin", "по�
 
 <Steps>
   <Step title="Клонируйте репозиторий и создайте директории">
-    Склонируйте репозиторий и подготовьте директории для конфигурации и плагинов.
+    Склонируйте репозиторий и подготовьте директории для конфигурации, плагинов, кеша и баз данных.
 
     ```bash
     git clone https://github.com/lampac-nextgen/lampac.git
     cd lampac
-    mkdir -p lampac-docker/config lampac-docker/plugins
+    mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
     ```
   </Step>
   <Step title="Скопируйте конфигурацию">
@@ -58,12 +58,16 @@ keywords: ["Lampac установка", "Docker Compose", "Lampa plugin", "по�
   </Step>
 </Steps>
 
+<Note>
+  Контейнер работает от непривилегированного пользователя `lampac` (uid 1000). Каталоги `lampac-docker/cache` и `lampac-docker/database` должны принадлежать этому uid — иначе контейнер не сможет создать файлы БД и кеша и упадёт с `SQLite Error 14: unable to open database file`. Если ваш пользователь на хосте не имеет uid 1000, выполните `sudo chown 1000:1000 lampac-docker/cache lampac-docker/database`.
+</Note>
+
 <CodeGroup>
 
 ```bash Команды
 git clone https://github.com/lampac-nextgen/lampac.git
 cd lampac
-mkdir -p lampac-docker/config lampac-docker/plugins
+mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 cp config/example.init.conf lampac-docker/config/init.conf
 printf '%s' 'ваш_пароль_root' > lampac-docker/config/passwd
 docker compose up -d

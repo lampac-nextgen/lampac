@@ -219,8 +219,8 @@ dev-setup: _dev-setup-dirs _dev-setup-config _dev-setup-plugins _dev-setup-passw
 
 .PHONY: _dev-setup-dirs
 _dev-setup-dirs:
-	@echo "$(BLUE)[•]$(NC) Creating lampac-docker/config and lampac-docker/plugins..."
-	@mkdir -p lampac-docker/config lampac-docker/plugins
+	@echo "$(BLUE)[•]$(NC) Creating lampac-docker host directories (config, plugins, cache, database)..."
+	@mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 
 .PHONY: _dev-setup-config
 _dev-setup-config:
