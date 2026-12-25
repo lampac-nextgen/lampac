@@ -66,6 +66,7 @@ public class TorrServerController : BaseController
     [HttpGet, AllowAnonymous]
     [Route("ts")]
     [Route("ts/static/js/{suffix}")]
+    [Route("ts/lord-icon-2.0.2.js")]
     async public Task<ActionResult> Main()
     {
         string html = null;
@@ -92,7 +93,17 @@ public class TorrServerController : BaseController
         if (pathRequest.Contains(".js"))
         {
             string key = Regex.Match(html, "\\.concat\\(([^,]+),\"/echo\"").Groups[1].Value;
-            html = html.Replace($".concat({key},\"/", $".concat({key},\"/ts/");
+            if (key.Length > 0)
+                html = html.Replace($".concat({key},\"/", $".concat({key},\"/ts/");
+
+            // MatriX.153 shares the origin between template literals and a getter used by GStreamer.
+            string origin = Regex.Match(html, @"`\$\{([\w$]+)\}/echo`").Groups[1].Value;
+            if (origin.Length > 0)
+            {
+                string pattern = @"(window\.location;\s*(?:let|const|var)\s+" + Regex.Escape(origin) + @"\s*=\s*`[^;]*\})`;";
+                html = Regex.Replace(html, pattern, "$1/ts`;");
+            }
+
             return Content(html, "application/javascript; charset=utf-8");
         }
         else
