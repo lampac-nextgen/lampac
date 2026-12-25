@@ -31,6 +31,7 @@ namespace QRAuth.Services
         static readonly TimeSpan RequestCooldown = TimeSpan.FromMinutes(10);
         static readonly ConcurrentDictionary<long, DateTime> _lastRequest = new();
         static readonly ConcurrentDictionary<long, string> _pendingRequesterNames = new();
+        static readonly ConcurrentDictionary<long, string> _pendingUsernames = new();
         static readonly ConcurrentDictionary<long, string> _pendingQrSessions = new();
 
         readonly UsersRepository _repo;
@@ -50,6 +51,10 @@ namespace QRAuth.Services
         {
             try
             {
+                var from = update.Message?.From ?? update.CallbackQuery?.From;
+                if (from != null && from.Id > 0)
+                    _repo.UpdateComment(from.Id, from.Username);
+
                 if (update.CallbackQuery is { } cb) { await HandleCallbackAsync(bot, cb, ct); return; }
                 if (update.Message is { } msg) await HandleMessageAsync(bot, msg, ct);
             }
@@ -191,8 +196,7 @@ namespace QRAuth.Services
                 // to ever get a users.json record, so scanning is auto-provisioned here instead.
                 try
                 {
-                    var name = msg.From?.Username is { Length: > 0 } uname ? $"@{uname}" : "admin";
-                    _repo.AddUser(userId, name);
+                    _repo.AddUser(userId, msg.From?.Username);
                     existing = _repo.GetByTgId(userId);
                     FileLog.Write($"[QRAuthBot] Админ tgId={userId} авто-зарегистрирован для QR-входа.");
                 }
@@ -326,6 +330,7 @@ namespace QRAuth.Services
                 ? $"@{uname} / {cb.From.FirstName}"
                 : cb.From.FirstName;
             _pendingRequesterNames[userId] = name;
+            _pendingUsernames[userId] = cb.From.Username ?? "";
             var kb = new InlineKeyboardMarkup(new[]
             {
                 new[]
@@ -433,9 +438,35 @@ namespace QRAuth.Services
 
         async Task ShowUsersListAsync(ITelegramBotClient bot, long chatId, CancellationToken ct)
         {
+            await RefreshUsernamesAsync(bot, ct);
             var users = _repo.ReadAll();
             var (text, kb) = BuildListView(users);
             await RenderMenuAsync(bot, chatId, text, kb, ct);
+        }
+
+        /// <summary>Best-effort refresh of username parts in comments. Usernames can change
+        /// without a bot event, so the admin listing asks Telegram for the current username
+        /// before showing the list; failures keep the previous comment.</summary>
+        async Task RefreshUsernamesAsync(ITelegramBotClient bot, CancellationToken ct)
+        {
+            var tgIds = _repo.ReadAll()
+                .Where(u => u.TgId > 0)
+                .Select(u => u.TgId)
+                .Distinct()
+                .ToList();
+
+            foreach (long tgId in tgIds)
+            {
+                try
+                {
+                    var chat = await bot.GetChat(new ChatId(tgId), cancellationToken: ct);
+                    _repo.UpdateComment(tgId, chat.Username);
+                }
+                catch (Exception ex)
+                {
+                    FileLog.Write($"[QRAuthBot] GetChat failed (tgId={tgId})", ex);
+                }
+            }
         }
 
         async Task ShowUserCardAsync(ITelegramBotClient bot, long chatId, int index, CardMode mode, CancellationToken ct)
@@ -638,13 +669,22 @@ namespace QRAuth.Services
             }
 
             var requester = _pendingRequesterNames.TryGetValue(tgId, out var reqName) ? reqName : tgId.ToString();
+            string? username = _pendingUsernames.TryGetValue(tgId, out var pendingUsername) ? pendingUsername : null;
+            try
+            {
+                var chat = await bot.GetChat(new ChatId(tgId), cancellationToken: ct);
+                username = chat.Username;
+            }
+            catch (Exception ex)
+            {
+                FileLog.Write($"[QRAuthBot] GetChat failed (tgId={tgId})", ex);
+            }
 
             string token;
             try
             {
-                // comment is just the account name — kept parseable so an admin listing
-                // (or anything else keyed on it) can rely on its shape
-                token = _repo.AddUser(tgId, requester);
+                // comment is the current Telegram username plus the immutable tg_id
+                token = _repo.AddUser(tgId, username);
             }
             catch (Exception ex)
             {
@@ -654,6 +694,7 @@ namespace QRAuth.Services
             }
 
             _pendingRequesterNames.TryRemove(tgId, out _);
+            _pendingUsernames.TryRemove(tgId, out _);
             _lastRequest.TryRemove(tgId, out _);
             FileLog.Write($"[QRAuthBot] Доступ выдан tgId={tgId}, admin={cb.From.Id}");
             await bot.AnswerCallbackQuery(cb.Id, "✅  Доступ выдан.", cancellationToken: ct);
@@ -696,6 +737,7 @@ namespace QRAuth.Services
 
             var requester = _pendingRequesterNames.TryGetValue(tgId, out var reqName) ? reqName : tgId.ToString();
             _pendingRequesterNames.TryRemove(tgId, out _);
+            _pendingUsernames.TryRemove(tgId, out _);
             _pendingQrSessions.TryRemove(tgId, out _);
             _lastRequest.TryRemove(tgId, out _);
             await bot.AnswerCallbackQuery(cb.Id, "Отклонено.", cancellationToken: ct);
