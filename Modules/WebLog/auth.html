@@ -392,7 +392,8 @@
       function safeReturnUrl(fallback) {
         try {
           var p = new URLSearchParams(window.location.search).get('returnUrl') || '';
-          if (p.charAt(0) === '/' && p.indexOf('//') !== 0) return p;
+          // "/\host" and control characters are read by browsers as another origin
+          if (p.charAt(0) === '/' && new URL(p, window.location.origin).origin === window.location.origin) return p;
         } catch (e) { }
         return fallback;
       }
