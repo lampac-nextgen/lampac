@@ -69,9 +69,47 @@ namespace QRAuth.Services
         // value, so the only thing that can ever end access is Ban (RevokeByToken).
         static readonly string NoExpiry = DateTime.UtcNow.AddYears(100).ToString("O");
 
+        /// <summary>Comment shown to admins: current Telegram username plus the immutable
+        /// Telegram ID, because usernames can change. Falls back to the ID when no username
+        /// is available.</summary>
+        public static string FormatComment(string? username, long tgId)
+        {
+            string name = (username ?? "").Trim().TrimStart('@');
+            return name.Length > 0 ? $"@{name} / {tgId}" : tgId.ToString();
+        }
+
+        /// <summary>Refreshes the comment for Telegram-owned records when the user's
+        /// username changed. Writes only if something actually changed.</summary>
+        public bool UpdateComment(long tgId, string? username)
+        {
+            if (tgId <= 0)
+                return false;
+
+            string comment = FormatComment(username, tgId);
+            lock (_writeLock)
+            {
+                var users = ReadAll();
+                bool changed = false;
+                foreach (var user in users)
+                {
+                    if (user.TgId != tgId || string.Equals(user.Comment, comment, StringComparison.Ordinal))
+                        continue;
+
+                    user.Comment = comment;
+                    changed = true;
+                }
+
+                if (!changed)
+                    return false;
+
+                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                return true;
+            }
+        }
+
         /// <summary>Grants a fresh token to a Telegram id, replacing any existing record for
         /// that id. Returns the generated token (the password the user logs in with).</summary>
-        public string AddUser(long tgId, string comment)
+        public string AddUser(long tgId, string? username)
         {
             lock (_writeLock)
             {
@@ -85,7 +123,7 @@ namespace QRAuth.Services
                     TgId = tgId,
                     Group = 1,
                     Expires = NoExpiry,
-                    Comment = comment
+                    Comment = FormatComment(username, tgId)
                 });
 
                 File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
