@@ -70,6 +70,9 @@ public partial class GStask
 
                 ensureSegmentIdle.Wait();
                 busWatchIdle.Wait();
+
+                if (IsDead)
+                    return false;
             }
             else
             {

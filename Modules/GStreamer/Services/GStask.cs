@@ -14,10 +14,10 @@ public partial class GStask
 
     public readonly SemaphoreSlim semaphore = new(1, 1);
 
-    int isDead, isEos;
+    int isDead, isEos, isRetiring;
 
     public bool IsDead
-        => Volatile.Read(ref isDead) != 0;
+        => Volatile.Read(ref isDead) != 0 || Volatile.Read(ref isRetiring) != 0;
 
     public bool IsEos
     {
@@ -39,6 +39,7 @@ public partial class GStask
     int lastClientSegmentIndex = -1;
 
     public readonly ulong id;
+    internal ulong RequestKey { get; set; }
     public readonly string user_uid;
     public readonly ProbeInfo probe;
     public readonly string sourceUrl;
@@ -365,7 +366,20 @@ public partial class GStask
             busWatchIdle.Set();
 
             if (disposeTask)
-                Dispose();
+            {
+                // A seek may have superseded the bus watch while it was exiting.
+                semaphore.Wait();
+                try
+                {
+                    if (!ct.IsCancellationRequested &&
+                        generation == Volatile.Read(ref pipelineGeneration))
+                        Dispose();
+                }
+                finally
+                {
+                    semaphore.Release();
+                }
+            }
         }
     }
     #endregion
@@ -473,6 +487,24 @@ public partial class GStask
     #endregion
 
     #region Dispose
+    // External owners coordinate teardown with the same semaphore as the
+    // controller's seek / defrost / segment operations. Internal failures
+    // already hold that semaphore and must use Dispose() directly.
+    public void RetireAndDispose()
+    {
+        Interlocked.Exchange(ref isRetiring, 1);
+        CancelSegmentPrefetch();
+        semaphore.Wait();
+        try
+        {
+            Dispose();
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref isDead, 1) != 0)

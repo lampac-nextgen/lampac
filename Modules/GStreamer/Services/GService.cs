@@ -23,6 +23,34 @@ public static class GService
     static readonly ConcurrentDictionary<string, Lazy<Task<ProbeResult>>> probeWaiters = new(StringComparer.Ordinal);
     static readonly object taskAddLock = new();
 
+    // A logical source key is stable, but each task incarnation has its own URL id.
+    // A delayed remove for an earlier incarnation must never remove its replacement.
+    static ulong NewTaskId()
+    {
+        ulong id;
+        do
+        {
+            id = BitConverter.ToUInt64(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+        }
+        while (id == 0 || tasks.ContainsKey(id));
+        return id;
+    }
+
+    static bool TryGetLiveTask(ulong key, out GStask task)
+    {
+        foreach (var item in tasks)
+        {
+            if (item.Value.RequestKey == key && !item.Value.IsDead)
+            {
+                task = item.Value;
+                return true;
+            }
+        }
+
+        task = null;
+        return false;
+    }
+
     static int cleanupRunning;
     static readonly Timer cleanupTimer = new(
         static _ => CleanupInactive(),
@@ -41,22 +69,21 @@ public static class GService
         Fnv1a.Append(ref hash, uid);
         Fnv1a.Append(ref hash, audio);
 
-        ulong id = hash.H1;
+        ulong key = hash.H1;
 
-        if (tasks.TryGetValue(id, out var task) && !task.IsDead)
+        if (TryGetLiveTask(key, out var task))
         {
             task.UpdateLastActive();
             return new(task, null);
         }
 
         var ownWaiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var waiter = waiters.GetOrAdd(id, ownWaiter);
+        var waiter = waiters.GetOrAdd(key, ownWaiter);
 
         if (!ReferenceEquals(waiter, ownWaiter))
         {
             if (await waiter.Task.ConfigureAwait(false) &&
-                tasks.TryGetValue(id, out task) &&
-                !task.IsDead)
+                TryGetLiveTask(key, out task))
             {
                 task.UpdateLastActive();
                 return new(task, null);
@@ -68,7 +95,7 @@ public static class GService
         {
             try
             {
-                if (tasks.TryGetValue(id, out task) && !task.IsDead)
+                if (TryGetLiveTask(key, out task))
                 {
                     task.UpdateLastActive();
                     return new(task, null);
@@ -169,6 +196,7 @@ public static class GService
                     ).ConfigureAwait(false);
                 }
 
+                ulong id = NewTaskId();
                 task = new GStask(
                     probe,
                     conf,
@@ -180,6 +208,7 @@ public static class GService
                     cueTimeline
                 );
 
+                task.RequestKey = key;
                 var removedTasks = new List<GStask>();
 
                 lock (taskAddLock)
@@ -223,16 +252,16 @@ public static class GService
                 }
 
                 foreach (var removed in removedTasks)
-                    removed.Dispose();
+                    removed.RetireAndDispose();
 
                 return new(task, null);
             }
             finally
             {
-                bool success = tasks.TryGetValue(id, out var completed) && !completed.IsDead;
+                bool success = TryGetLiveTask(key, out _);
 
                 ownWaiter.TrySetResult(success);
-                waiters.TryRemove(id, out _);
+                waiters.TryRemove(key, out _);
             }
         }
     }
@@ -256,7 +285,7 @@ public static class GService
     {
         if (tasks.TryRemove(id, out var task))
         {
-            task.Dispose();
+            task.RetireAndDispose();
             return true;
         }
 
@@ -381,16 +410,26 @@ public static class GService
             {
                 var id = item.Key;
                 var task = item.Value;
-                var lastActive = task.lastActive;
+                // Never freeze or dispose underneath a seek or segment producer.
+                if (!task.semaphore.Wait(0))
+                    continue;
 
-                if (now > lastActive.AddMinutes(60) || item.Value.IsDead)
+                try
                 {
-                    if (tasks.TryRemove(id, out var removed))
-                        removed.Dispose();
+                    var lastActive = task.lastActive;
+                    if (now > lastActive.AddMinutes(60) || task.IsDead)
+                    {
+                        if (tasks.TryRemove(id, out var removed))
+                            removed.Dispose();
+                    }
+                    else if (!task.IsFrozen && now > lastActive.AddMinutes(ModInit.conf.inactiveMinutes))
+                    {
+                        task.Frozen();
+                    }
                 }
-                else if (!item.Value.IsFrozen && now > lastActive.AddMinutes(ModInit.conf.inactiveMinutes))
+                finally
                 {
-                    item.Value.Frozen();
+                    task.semaphore.Release();
                 }
             }
         }
@@ -404,7 +443,7 @@ public static class GService
     public static void Dispose()
     {
         foreach (var item in tasks)
-            item.Value.Dispose();
+            item.Value.RetireAndDispose();
     }
     #endregion
 }
