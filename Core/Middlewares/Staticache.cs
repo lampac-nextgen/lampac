@@ -273,6 +273,7 @@ public class Staticache
                 WriteNoCache(httpContext);
 
             httpContext.Response.ContentType = ext;
+            endpoint.Metadata.GetMetadata<HttpsCompressionAttribute>()?.Enable(httpContext);
 
             string file = GetFilePath(cachekey, _r.ex, _r.contentLength, _r.ext);
             return httpContext.Response.SendFileAsync(file);

@@ -60,8 +60,12 @@
 
   function waitEvent() {
     if (!window.nwsClient) window.nwsClient = {};
-    else if (window.nwsClient[hostkey] && window.nwsClient[hostkey].socket)
-      window.nwsClient[hostkey].socket.close();
+    else if (window.nwsClient[hostkey])
+      window.nwsClient[hostkey].close();
+
+    // Копия настроек может содержать ID другого устройства. Новый клиент получает
+    // свой ID, а при переподключении NativeWsClient повторно использует тот же URL.
+    Lampa.Storage.set('lampac_nws_id', Lampa.Utils.uid(32).toLowerCase(), true);
 
     window.nwsClient[hostkey] = new NativeWsClient('{localhost}/nws', {
       autoReconnect: true

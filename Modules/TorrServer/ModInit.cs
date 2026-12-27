@@ -232,7 +232,24 @@ public class ModInit : IModuleLoaded
                     tsprocess.StartInfo.RedirectStandardOutput = true;
                     tsprocess.StartInfo.RedirectStandardError = true;
                     tsprocess.StartInfo.FileName = tspath;
-                    tsprocess.StartInfo.Arguments = $"--httpauth -p {conf.tsport} -d \"{homedir}\"";
+                    var arguments = tsprocess.StartInfo.ArgumentList;
+                    arguments.Add("--httpauth");
+                    arguments.Add("-p");
+                    arguments.Add(conf.tsport.ToString());
+                    arguments.Add("-d");
+                    arguments.Add(homedir);
+
+                    if (!string.IsNullOrWhiteSpace(conf.proxyurl))
+                    {
+                        arguments.Add("--proxyurl");
+                        arguments.Add(conf.proxyurl.Trim());
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(conf.proxymode))
+                    {
+                        arguments.Add("--proxymode");
+                        arguments.Add(conf.proxymode.Trim());
+                    }
 
                     tsprocess.Start();
 

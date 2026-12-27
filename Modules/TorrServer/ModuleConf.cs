@@ -12,6 +12,10 @@ public class ModuleConf : ModuleBaseConf
 
     public int tsport { get; set; }
 
+    public string proxyurl { get; set; }
+
+    public string proxymode { get; set; }
+
     public int group { get; set; }
 
     public bool checkfile { get; set; }

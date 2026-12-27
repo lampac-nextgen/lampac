@@ -2,10 +2,14 @@
 # Lampac — primary Compose file (production-like run on your machine). Use `docker compose up -d` from the repo root.
 #
 # BEFORE you uncomment `volumes` below:
-#   1. Create host dirs: mkdir -p lampac-docker/config lampac-docker/plugins
+#   1. Create host dirs: mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 #   2. Copy config: cp config/example.init.conf lampac-docker/config/init.conf
 #   3. Root password (one line): printf '%s' 'your_strong_password' > lampac-docker/config/passwd
 #   4. Uncomment the entire `volumes:` block (and each volume line under it).
+#
+# The container runs as user `lampac` (uid 1000). `cache/` and `database/` must be
+# writable by uid 1000, else SQLite fails with "unable to open database file".
+# If your host user is not uid 1000: sudo chown 1000:1000 lampac-docker/cache lampac-docker/database
 #
 # If you skip step 4, the container uses init.conf/passwd baked into the image — host files are ignored.
 # Full walkthrough: README.md → «Быстрый старт» → Docker.
