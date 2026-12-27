@@ -93,7 +93,7 @@ public class TorrServerController : BaseController
         {
             // Identify the API host from /echo in both template literals and older concat bundles.
             string prefix = Regex.Match(html, @"`\$\{[\w$]+\}/(?=echo`)|\.concat\([\w$]+,""/(?=echo"")").Value;
-            if(prefix.Length > 0) html = html.Replace(prefix, prefix + "ts/");
+            if (prefix.Length > 0) html = html.Replace(prefix, prefix + "ts/");
             return Content(html, "application/javascript; charset=utf-8");
         }
         else

@@ -12,12 +12,12 @@ public class HttpsCompressionAttribute : ResultFilterAttribute
 
     public override void OnResultExecuting(ResultExecutingContext context)
     {
-        if(context.Result is EmptyResult or ContentResult or FileResult) Enable(context.HttpContext);
+        if (context.Result is EmptyResult or ContentResult or FileResult) Enable(context.HttpContext);
     }
 
     public void Enable(HttpContext context)
     {
-        if(!context.Request.IsHttps || context.Response.StatusCode != StatusCodes.Status200OK || !Enabled) return;
+        if (!context.Request.IsHttps || context.Response.StatusCode != StatusCodes.Status200OK || !Enabled) return;
         context.Features.Get<IHttpsCompressionFeature>()?.Mode = HttpsCompressionMode.Compress;
     }
 }
