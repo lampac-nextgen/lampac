@@ -36,3 +36,6 @@ jobs:
 
       - name: GStreamer MP4 slice regression
         run: dotnet run --file Modules/GStreamer/tests/mp4-slices.cs --configuration Release
+
+      - name: GStreamer segment reader regression
+        run: dotnet run --file Modules/GStreamer/tests/segment-reader.cs --configuration Release
