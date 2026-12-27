@@ -41,6 +41,7 @@ public class ApiController : BaseController
 
     #region Index
     [HttpGet, AllowAnonymous]
+    [HttpsCompression]
     [Staticache(5, always: true)]
     [Route("/")]
     public ActionResult Index()
@@ -130,8 +131,15 @@ public class ApiController : BaseController
     #endregion
 
 
+    // AppReplace handlers can personalize scripts and styles using the current request.
+    sealed class LampaAssetAttribute : HttpsCompressionAttribute
+    {
+        protected override bool Enabled => EventListener.AppReplace == null;
+    }
+
     #region app.min.js
     [HttpGet, AllowAnonymous]
+    [LampaAsset]
     [Staticache(20, always: true)]
     [Route("/app.min.js")]
     [Route("{type}/app.min.js")]
@@ -225,6 +233,7 @@ public class ApiController : BaseController
 
     #region app.css
     [HttpGet, AllowAnonymous]
+    [LampaAsset]
     [Staticache(20, always: true)]
     [Route("/css/app.css")]
     [Route("{type}/css/app.css")]
