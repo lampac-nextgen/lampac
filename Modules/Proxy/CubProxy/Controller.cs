@@ -355,15 +355,13 @@ public class CubProxyController : BaseController
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Cookie самого сервера (пароль админки, ключ kit, сессия журнала запросов) стороннему сервису не передаются.
+    /// Cookie самого сервера (пароль админки, ключ kit, сессия журнала запросов, админ-сессия OIDC) стороннему сервису не передаются.
     /// </summary>
     static string ForeignCookies(string cookie)
     {
         return string.Join("; ", cookie
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(c => !c.StartsWith("accspasswd=", StringComparison.OrdinalIgnoreCase)
-                     && !c.StartsWith("aesgcmkey=", StringComparison.OrdinalIgnoreCase)
-                     && !c.StartsWith("loguser_session=", StringComparison.OrdinalIgnoreCase)));
+            .Where(c => !CoreInit.ownCookies.ContainsKey(c.Split('=', 2)[0].Trim())));
     }
 
     static HttpRequestMessage CreateProxyHttpRequest(HttpContext context, Uri uri, RequestModel requestInfo)
