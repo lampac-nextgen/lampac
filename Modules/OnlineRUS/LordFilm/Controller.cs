@@ -150,7 +150,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
         if (!IsAllowedUri(uri))
             return OnError();
 
-        string master = await Session().Fetch(uri);
+        string master = await Session().Fetch(uri, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         if (string.IsNullOrEmpty(master))
             return OnError();
 
@@ -163,7 +163,8 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
 
         // CDN отдаёт сегменты только тому IP, который запросил master, поэтому весь плейлист
         // (и вложенные m3u8) обязан идти через прокси Lampac — принудительно, независимо от streamproxy
-        master = LordFilmParser.ProxyUrls(master, u => HostStreamProxy(u, force_streamproxy: true));
+        // прокси-ссылку получают только адреса CDN: имена дорожек приходят из запроса
+        master = LordFilmParser.ProxyUrls(master, u => IsAllowedUri(u) ? HostStreamProxy(u, force_streamproxy: true) : u);
 
         return Content(master, "application/vnd.apple.mpegurl");
     }
@@ -179,7 +180,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
         if (!IsAllowedUri(uri))
             return OnError();
 
-        string mpd = await Session().Fetch(uri);
+        string mpd = await Session().Fetch(uri, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         if (string.IsNullOrEmpty(mpd))
             return OnError();
 
@@ -194,6 +195,9 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
         // иначе плеер пойдёт в CDN напрямую со своего IP и получит 410
         mpd = Regex.Replace(mpd, "<BaseURL>([^<]+)</BaseURL>", m =>
         {
+            if (!IsAllowedUri(m.Groups[1].Value))
+                return m.Value;
+
             string enc = ProxyLink.Encrypt(m.Groups[1].Value, requestInfo.IP, forceMd5: true);
             return $"<BaseURL>{host}/proxy-dash/{enc}/</BaseURL>";
         });
@@ -432,7 +436,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
 
         try
         {
-            manifest = await Session().Fetch(stream);
+            manifest = await Session().Fetch(stream, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         }
         catch
         {
