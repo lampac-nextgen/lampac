@@ -487,6 +487,9 @@ public static class LordFilmParser
         if (string.IsNullOrEmpty(master) || string.IsNullOrEmpty(voice))
             return master;
 
+        // same cleanup as in Rename*, otherwise the chosen track is not found
+        voice = Regex.Replace(voice, "[\"\\p{Cc}]", string.Empty).Trim();
+
         if (!Regex.IsMatch(master, $"#EXT-X-MEDIA:(?=[^\\r\\n]*TYPE=AUDIO)(?=[^\\r\\n]*NAME=\"{Regex.Escape(voice)}\")[^\\r\\n]*", RegexOptions.IgnoreCase))
             return master;
 
@@ -517,6 +520,9 @@ public static class LordFilmParser
     {
         if (string.IsNullOrEmpty(mpd) || string.IsNullOrEmpty(voice))
             return mpd;
+
+        // same cleanup as in Rename*, otherwise the chosen track is not found
+        voice = Regex.Replace(voice, "[\"<>\\p{Cc}]", string.Empty).Trim();
 
         if (!Regex.IsMatch(mpd, $"<AdaptationSet\\b(?=[^>]*contentType=\"audio\")(?=[^>]*lang=\"{Regex.Escape(voice)}\")[^>]*>", RegexOptions.IgnoreCase))
             return mpd;
