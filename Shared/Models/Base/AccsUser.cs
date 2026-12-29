@@ -4,6 +4,8 @@ public class AccsUser
 {
     public string id { get; set; }
 
+    public long? tg_id { get; set; }
+
     public List<string> ids { get; set; } = new List<string>();
 
     public bool IsPasswd { get; set; }

@@ -2386,9 +2386,14 @@
         return '2099-12-31T23:59:59';
       }
 
+      const USERS_KNOWN_FIELDS = new Set([
+        'id', 'tg_id', 'ids', 'IsPasswd', 'expires', 'group', 'ban', 'ban_msg', 'comment', 'params', '_extra'
+      ]);
+
       function usersEmptyRow() {
         return {
           id: '',
+          tg_id: null,
           ids: [],
           IsPasswd: false,
           expires: usersDefaultExpires(),
@@ -2396,7 +2401,8 @@
           ban: false,
           ban_msg: '',
           comment: '',
-          params: {}
+          params: {},
+          _extra: {}
         };
       }
 
@@ -2414,8 +2420,20 @@
         let params = {};
         if (u.params != null && typeof u.params === 'object' && !Array.isArray(u.params))
           params = JSON.parse(JSON.stringify(u.params));
+        let tgId = null;
+        if (u.tg_id != null && String(u.tg_id).trim() !== '') {
+          const n = Number(u.tg_id);
+          tgId = Number.isSafeInteger(n) && n >= 0 ? n : String(u.tg_id);
+        }
+        const extra = Object.assign({},
+          (u._extra && typeof u._extra === 'object' && !Array.isArray(u._extra)) ? u._extra : {});
+        for (const k of Object.keys(u)) {
+          if (!USERS_KNOWN_FIELDS.has(k))
+            extra[k] = u[k];
+        }
         return {
           id: u.id != null ? String(u.id) : '',
+          tg_id: tgId,
           ids,
           IsPasswd: !!u.IsPasswd,
           expires: u.expires != null && String(u.expires).trim() ? String(u.expires) : usersDefaultExpires(),
@@ -2423,7 +2441,8 @@
           ban: !!u.ban,
           ban_msg: u.ban_msg != null ? String(u.ban_msg) : '',
           comment: u.comment != null ? String(u.comment) : '',
-          params
+          params,
+          _extra: extra
         };
       }
 
@@ -2450,6 +2469,7 @@
           '    <button type="button" class="btn btn-danger btn-sm uf-remove" title="Удалить пользователя из списка">Удалить</button>' +
           '  </div>' +
           '  <div class="simple-row"><label>id <span style="color:var(--err)">*</span></label><div><input type="text" class="uf-id" autocomplete="off" spellcheck="false" placeholder="основной UID или логин" /></div></div>' +
+          '  <div class="simple-row"><label>tg_id</label><div><input type="text" class="uf-tg_id" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Telegram ID (QRAuth)" /></div></div>' +
           '  <div class="simple-row"><label>ids</label><div><textarea class="uf-ids simple-json" spellcheck="false" placeholder="дополнительные UID — по одному в строку или через запятую"></textarea></div></div>' +
           '  <div class="simple-row"><label>expires</label><div><input type="text" class="uf-expires" autocomplete="off" spellcheck="false" placeholder="ISO 8601" /></div></div>' +
           '  <div class="simple-row"><label>group</label><div><input type="number" class="uf-group" step="1" /></div></div>' +
@@ -2464,6 +2484,7 @@
 
       function usersFillCard(card, u) {
         card.querySelector('.uf-id').value = u.id || '';
+        card.querySelector('.uf-tg_id').value = u.tg_id != null ? String(u.tg_id) : '';
         card.querySelector('.uf-ids').value = (u.ids || []).join('\n');
         card.querySelector('.uf-expires').value = u.expires || '';
         card.querySelector('.uf-group').value = String(u.group != null ? u.group : 0);
@@ -2495,8 +2516,20 @@
         const ban_msg = (card.querySelector('.uf-ban_msg')?.value || '').trim();
         const comment = (card.querySelector('.uf-comment')?.value || '').trim();
         const id = (card.querySelector('.uf-id')?.value || '').trim();
+        const tgRaw = (card.querySelector('.uf-tg_id')?.value || '').trim();
+        let tg_id = null;
+        if (tgRaw !== '') {
+          if (!/^\d+$/.test(tgRaw))
+            throw new Error('tg_id: ожидается целое неотрицательное число');
+          const n = Number(tgRaw);
+          if (!Number.isSafeInteger(n))
+            throw new Error('tg_id: слишком большое число');
+          tg_id = n;
+        }
+        const prev = usersFormData[usersSelectedIndex];
         const draft = {
           id,
+          tg_id,
           ids,
           IsPasswd: !!card.querySelector('.uf-ispasswd')?.checked,
           expires,
@@ -2504,7 +2537,8 @@
           ban: !!card.querySelector('.uf-ban')?.checked,
           ban_msg: ban_msg || null,
           comment,
-          params
+          params,
+          _extra: prev && prev._extra && typeof prev._extra === 'object' ? prev._extra : {}
         };
         return usersNormalizeFromJson(draft);
       }
@@ -2613,7 +2647,9 @@
               return;
             }
             const obj = {
+              ...(u._extra || {}),
               id,
+              ...(u.tg_id != null ? { tg_id: u.tg_id } : {}),
               ids: u.ids || [],
               IsPasswd: !!u.IsPasswd,
               expires: u.expires,
