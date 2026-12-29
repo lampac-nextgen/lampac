@@ -276,7 +276,7 @@ namespace QRAuth.Services
             {
                 fromQr ? "🔓  <b>Вход по QR подтверждён</b>" : "🔓  <b>Вход через Telegram подтверждён</b>",
                 $"👤  <b>{HtmlEsc(user.Comment)}</b>",
-                $"🆔  <code>{user.TgId}</code>"
+                $"🆔  <code>{UsersRepository.ResolveTgId(user)}</code>"
             };
             await NotifyAdminsAsync(bot, string.Join("\n", lines), ct);
         }
@@ -450,8 +450,8 @@ namespace QRAuth.Services
         async Task RefreshUsernamesAsync(ITelegramBotClient bot, CancellationToken ct)
         {
             var tgIds = _repo.ReadAll()
-                .Where(u => u.TgId > 0)
-                .Select(u => u.TgId)
+                .Select(UsersRepository.ResolveTgId)
+                .Where(id => id > 0)
                 .Distinct()
                 .ToList();
 
@@ -489,7 +489,7 @@ namespace QRAuth.Services
             {
                 var target = users[index];
                 _repo.RevokeByToken(target.Id);
-                FileLog.Write($"[QRAuthBot] Доступ заблокирован вручную: \"{target.Comment}\" (tg_id={target.TgId}), admin={adminId}");
+                FileLog.Write($"[QRAuthBot] Доступ заблокирован вручную: \"{target.Comment}\" (tg_id={UsersRepository.ResolveTgId(target)}), admin={adminId}");
             }
             await ShowUsersListAsync(bot, chatId, ct);
         }
@@ -501,7 +501,7 @@ namespace QRAuth.Services
             {
                 var target = users[index];
                 _repo.UnbanByToken(target.Id);
-                FileLog.Write($"[QRAuthBot] Доступ разблокирован вручную: \"{target.Comment}\" (tg_id={target.TgId}), admin={adminId}");
+                FileLog.Write($"[QRAuthBot] Доступ разблокирован вручную: \"{target.Comment}\" (tg_id={UsersRepository.ResolveTgId(target)}), admin={adminId}");
             }
             await ShowUsersListAsync(bot, chatId, ct);
         }
@@ -537,7 +537,7 @@ namespace QRAuth.Services
             for (int i = 0; i < users.Count; i++)
             {
                 var u = users[i];
-                var name = string.IsNullOrWhiteSpace(u.Comment) ? u.TgId.ToString() : u.Comment;
+                var name = string.IsNullOrWhiteSpace(u.Comment) ? UsersRepository.ResolveTgId(u).ToString() : u.Comment;
                 var label = $"{UserStatusIcon(u)}  {Truncate(name, 30)}";
                 rows.Add(new[] { InlineKeyboardButton.WithCallbackData(label, "uview:" + i) });
             }
@@ -546,14 +546,14 @@ namespace QRAuth.Services
 
         (string text, InlineKeyboardMarkup kb) BuildCardView(LampacUser u, int index, CardMode mode)
         {
-            var name = string.IsNullOrWhiteSpace(u.Comment) ? u.TgId.ToString() : u.Comment;
+            var name = string.IsNullOrWhiteSpace(u.Comment) ? UsersRepository.ResolveTgId(u).ToString() : u.Comment;
             // token (u.Id — the login password) is deliberately not shown here, this is a
             // chat log an admin can screenshot/forward
             var lines = new List<string>
             {
                 $"👤  <b>{HtmlEsc(name)}</b>",
                 "",
-                $"🆔  <code>{u.TgId}</code>",
+                $"🆔  <code>{UsersRepository.ResolveTgId(u)}</code>",
                 $"{UserStatusIcon(u)}  статус: <b>{UserStatus(u)}</b>"
             };
             if (mode == CardMode.ConfirmBlock)

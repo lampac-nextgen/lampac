@@ -91,7 +91,7 @@ namespace QRAuth.Controllers
             {
                 "🔑  <b>Вход по паролю</b>",
                 $"👤  <b>{System.Net.WebUtility.HtmlEncode(user.Comment)}</b>",
-                $"🆔  <code>{user.TgId}</code>"
+                $"🆔  <code>{UsersRepository.ResolveTgId(user)}</code>"
             });
 
             foreach (var adminId in ModInit.conf.admin_ids)

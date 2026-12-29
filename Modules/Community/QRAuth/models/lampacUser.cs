@@ -10,6 +10,8 @@ namespace QRAuth.Models
         [JsonPropertyName("id")]
         public string Id { get; set; } = "";
 
+        // Legacy fallback: QRAuth now stores the Telegram id in comment too, which survives
+        // external users.json writers that only know the shared AccsUser fields.
         [JsonPropertyName("tg_id")]
         public long TgId { get; set; } = 0;
 
