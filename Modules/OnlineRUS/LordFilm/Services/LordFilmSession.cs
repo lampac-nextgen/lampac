@@ -99,12 +99,12 @@ public sealed class LordFilmSession
     }
 
     /// <summary>Сырой текст произвольного ресурса (например, master.m3u8 с CDN) без cookie-сессии.</summary>
-    public async Task<string> Fetch(string url)
+    public async Task<string> Fetch(string url, int maxBytes, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(url))
             return null;
 
-        var resp = await Send("GET", url, null, attachCookies: false);
+        var resp = await Send("GET", url, null, attachCookies: false, maxBytes, ct);
 
         return resp != null && resp.Status == 200 ? resp.Content : null;
     }
@@ -261,7 +261,7 @@ public sealed class LordFilmSession
     #endregion
 
     #region Send
-    async Task<Resp> Send(string method, string url, string data, bool attachCookies)
+    async Task<Resp> Send(string method, string url, string data, bool attachCookies, int maxBytes = int.MaxValue, CancellationToken ct = default)
     {
         try
         {
@@ -285,14 +285,22 @@ public sealed class LordFilmSession
             if (!string.IsNullOrEmpty(data))
                 req.Content = new StringContent(data, Encoding.UTF8, "application/x-www-form-urlencoded");
 
-            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead);
+            // client.Timeout не покрывает чтение тела после заголовков, поэтому свой таймер
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(client.Timeout);
+
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
 
             ParseSetCookie(resp, origin);
 
             string content = string.Empty;
 
             if ((int)resp.StatusCode >= 200 && (int)resp.StatusCode < 300)
-                content = await resp.Content.ReadAsStringAsync();
+            {
+                // тело целиком в памяти: сверх maxBytes (после распаковки) чтение обрывается
+                await resp.Content.LoadIntoBufferAsync(maxBytes, cts.Token);
+                content = await resp.Content.ReadAsStringAsync(cts.Token);
+            }
 
             return new Resp()
             {

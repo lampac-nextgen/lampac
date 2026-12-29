@@ -150,7 +150,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
         if (!IsAllowedUri(uri))
             return OnError();
 
-        string master = await Session().Fetch(uri);
+        string master = await Session().Fetch(uri, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         if (string.IsNullOrEmpty(master))
             return OnError();
 
@@ -180,7 +180,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
         if (!IsAllowedUri(uri))
             return OnError();
 
-        string mpd = await Session().Fetch(uri);
+        string mpd = await Session().Fetch(uri, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         if (string.IsNullOrEmpty(mpd))
             return OnError();
 
@@ -436,7 +436,7 @@ public class LordFilmController : BaseOnlineController<ModuleConf>
 
         try
         {
-            manifest = await Session().Fetch(stream);
+            manifest = await Session().Fetch(stream, CoreInit.conf.serverproxy.maxlength_m3u, HttpContext.RequestAborted);
         }
         catch
         {
