@@ -99,7 +99,25 @@ namespace QRAuth.Services
         public static long ResolveTgId(LampacUser user)
         {
             long fromComment = ParseTgIdFromComment(user.Comment);
-            return fromComment > 0 ? fromComment : user.TgId;
+            return fromComment > 0 ? fromComment : (user.TgId ?? 0);
+        }
+
+        /// <summary>Writes users.json without legacy tg_id fields. Rows that only had the old
+        /// tg_id field get it folded into comment first so no Telegram identity is lost.</summary>
+        void WriteAllUnlocked(List<LampacUser> users)
+        {
+            foreach (var user in users)
+            {
+                long tgId = ResolveTgId(user);
+                if (tgId > 0 && ParseTgIdFromComment(user.Comment) == 0)
+                {
+                    string existing = (user.Comment ?? "").Trim();
+                    user.Comment = existing.Length > 0 ? $"{existing} / {tgId}" : tgId.ToString();
+                }
+                user.TgId = null;
+            }
+
+            File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
         }
 
         /// <summary>Refreshes the comment for Telegram-owned records when the user's
@@ -125,9 +143,10 @@ namespace QRAuth.Services
                         user.Comment = comment;
                         changedRow = true;
                     }
-                    if (user.TgId != tgId)
+                    // Force a rewrite when a legacy tg_id field is still present so WriteAllUnlocked drops it.
+                    if (user.TgId.HasValue)
                     {
-                        user.TgId = tgId;
+                        user.TgId = null;
                         changedRow = true;
                     }
                     changed |= changedRow;
@@ -136,7 +155,7 @@ namespace QRAuth.Services
                 if (!changed)
                     return false;
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return true;
             }
         }
@@ -154,13 +173,12 @@ namespace QRAuth.Services
                 users.Add(new LampacUser
                 {
                     Id = token,
-                    TgId = tgId,
                     Group = 1,
                     Expires = NoExpiry,
                     Comment = FormatComment(username, tgId)
                 });
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return token;
             }
         }
@@ -187,7 +205,7 @@ namespace QRAuth.Services
                 user.Ban = true;
                 user.BanMsg = "Доступ заблокирован администратором";
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return true;
             }
         }
@@ -207,7 +225,7 @@ namespace QRAuth.Services
                 user.Ban = false;
                 user.BanMsg = "";
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return true;
             }
         }
