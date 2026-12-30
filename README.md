@@ -103,13 +103,15 @@
 git clone https://github.com/lampac-nextgen/lampac.git
 cd lampac
 
-mkdir -p lampac-docker/config lampac-docker/plugins
+mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 cp config/example.init.conf lampac-docker/config/init.conf
 printf '%s' 'ваш_пароль_root' > lampac-docker/config/passwd
 
 # Раскомментируйте блок volumes в docker-compose.yaml
 docker compose up -d
 ```
+
+> **Права на кеш и БД.** Контейнер работает от непривилегированного пользователя `lampac` (uid 1000). Каталоги `lampac-docker/cache` и `lampac-docker/database` должны принадлежать этому uid — иначе контейнер не сможет создать файлы БД и кеша и упадёт с `SQLite Error 14: unable to open database file`. Если ваш пользователь на хосте не имеет uid 1000, выполните `sudo chown 1000:1000 lampac-docker/cache lampac-docker/database`.
 
 По умолчанию все тома закомментированы — контейнер стартует с `init.conf` и `passwd` из образа. Рабочая директория в контейнере — `/lampac`; файлы читаются из её корня, а не из подкаталога `config/`.
 
@@ -153,7 +155,7 @@ services:
 `docker-compose.dev.yaml` — отдельная инстанция на порту **29118** для разработки. Тома включены по умолчанию.
 
 ```bash
-mkdir -p lampac-docker/config lampac-docker/plugins
+mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 cp config/example.init.conf lampac-docker/config/development.init.conf
 # В development.init.conf установите: "listen"."port": 29118
 

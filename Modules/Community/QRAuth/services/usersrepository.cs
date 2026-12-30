@@ -58,7 +58,7 @@ namespace QRAuth.Services
         }
 
         public LampacUser? GetByTgId(long tgId) =>
-            ReadAll().FirstOrDefault(u => u.TgId == tgId);
+            ReadAll().FirstOrDefault(u => ResolveTgId(u) == tgId);
 
         public LampacUser? GetByToken(string token) =>
             ReadAll().FirstOrDefault(u => u.Id == token);
@@ -69,26 +69,116 @@ namespace QRAuth.Services
         // value, so the only thing that can ever end access is Ban (RevokeByToken).
         static readonly string NoExpiry = DateTime.UtcNow.AddYears(100).ToString("O");
 
+        /// <summary>Comment shown to admins and used as the durable Telegram identity:
+        /// current Telegram username plus the immutable Telegram ID, because usernames can
+        /// change and external users.json writers (AdminPanel) preserve comment but not
+        /// the QRAuth-specific tg_id field. Falls back to the ID when no username is available.</summary>
+        public static string FormatComment(string? username, long tgId)
+        {
+            string name = (username ?? "").Trim().TrimStart('@');
+            return name.Length > 0 ? $"@{name} / {tgId}" : tgId.ToString();
+        }
+
+        /// <summary>Parses the Telegram id from a comment written by FormatComment:
+        /// "@username / 123" or "123". Returns 0 if the comment has no Telegram id.</summary>
+        public static long ParseTgIdFromComment(string? comment)
+        {
+            if (string.IsNullOrWhiteSpace(comment))
+                return 0;
+
+            string s = comment.Trim();
+            int slash = s.LastIndexOf('/');
+            if (slash >= 0)
+                s = s[(slash + 1)..].Trim();
+
+            return long.TryParse(s, out long id) && id > 0 ? id : 0;
+        }
+
+        /// <summary>Resolves the record's Telegram id from comment first, falling back to
+        /// the legacy tg_id JSON field for rows whose comment has not been refreshed yet.</summary>
+        public static long ResolveTgId(LampacUser user)
+        {
+            long fromComment = ParseTgIdFromComment(user.Comment);
+            return fromComment > 0 ? fromComment : (user.TgId ?? 0);
+        }
+
+        /// <summary>Writes users.json without legacy tg_id fields. Rows that only had the old
+        /// tg_id field get it folded into comment first so no Telegram identity is lost.</summary>
+        void WriteAllUnlocked(List<LampacUser> users)
+        {
+            foreach (var user in users)
+            {
+                long tgId = ResolveTgId(user);
+                if (tgId > 0 && ParseTgIdFromComment(user.Comment) == 0)
+                {
+                    string existing = (user.Comment ?? "").Trim();
+                    user.Comment = existing.Length > 0 ? $"{existing} / {tgId}" : tgId.ToString();
+                }
+                user.TgId = null;
+            }
+
+            File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+        }
+
+        /// <summary>Refreshes the comment for Telegram-owned records when the user's
+        /// username changed. Writes only if something actually changed.</summary>
+        public bool UpdateComment(long tgId, string? username)
+        {
+            if (tgId <= 0)
+                return false;
+
+            string comment = FormatComment(username, tgId);
+            lock (_writeLock)
+            {
+                var users = ReadAll();
+                bool changed = false;
+                foreach (var user in users)
+                {
+                    if (ResolveTgId(user) != tgId)
+                        continue;
+
+                    bool changedRow = false;
+                    if (!string.Equals(user.Comment, comment, StringComparison.Ordinal))
+                    {
+                        user.Comment = comment;
+                        changedRow = true;
+                    }
+                    // Force a rewrite when a legacy tg_id field is still present so WriteAllUnlocked drops it.
+                    if (user.TgId.HasValue)
+                    {
+                        user.TgId = null;
+                        changedRow = true;
+                    }
+                    changed |= changedRow;
+                }
+
+                if (!changed)
+                    return false;
+
+                WriteAllUnlocked(users);
+                return true;
+            }
+        }
+
         /// <summary>Grants a fresh token to a Telegram id, replacing any existing record for
         /// that id. Returns the generated token (the password the user logs in with).</summary>
-        public string AddUser(long tgId, string comment)
+        public string AddUser(long tgId, string? username)
         {
             lock (_writeLock)
             {
                 var users = ReadAll();
-                users.RemoveAll(u => u.TgId == tgId);
+                users.RemoveAll(u => ResolveTgId(u) == tgId);
 
                 var token = GenerateToken();
                 users.Add(new LampacUser
                 {
                     Id = token,
-                    TgId = tgId,
                     Group = 1,
                     Expires = NoExpiry,
-                    Comment = comment
+                    Comment = FormatComment(username, tgId)
                 });
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return token;
             }
         }
@@ -115,7 +205,7 @@ namespace QRAuth.Services
                 user.Ban = true;
                 user.BanMsg = "Доступ заблокирован администратором";
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return true;
             }
         }
@@ -135,7 +225,7 @@ namespace QRAuth.Services
                 user.Ban = false;
                 user.BanMsg = "";
 
-                File.WriteAllText(_path, JsonSerializer.Serialize(users, _writeOptions));
+                WriteAllUnlocked(users);
                 return true;
             }
         }

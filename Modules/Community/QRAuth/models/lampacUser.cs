@@ -10,8 +10,11 @@ namespace QRAuth.Models
         [JsonPropertyName("id")]
         public string Id { get; set; } = "";
 
+        // Legacy fallback: read tg_id from older files, but QRAuth writes identity in comment.
+        // Null means absent; UsersRepository clears it before every save so it is omitted.
         [JsonPropertyName("tg_id")]
-        public long TgId { get; set; } = 0;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? TgId { get; set; }
 
         [JsonPropertyName("group")]
         public int Group { get; set; } = 1;

@@ -263,8 +263,30 @@
           storeFavorite(fav);
         }
 
+        var refreshPending = false;
+        var player = Lampa.Player;
+        var canDefer = player && typeof player.opened === 'function' &&
+          player.listener && typeof player.listener.follow === 'function';
+        if (canDefer) {
+          // destroy вызывается и между сериями. Экран обновляем только при выходе.
+          player.listener.follow('close', function() {
+            if (refreshPending) refreshFavorite();
+          });
+        }
+
         function storeFavorite(fav) {
           Lampa.Storage.set('favorite', fav, true);
+          if (canDefer && player.opened()) {
+            // favorite/read пересоздаёт экран и закрывает плеер. Данные нужны уже сейчас.
+            if (Lampa.Favorite.read) Lampa.Favorite.read(true);
+            refreshPending = true;
+            return;
+          }
+          refreshFavorite();
+        }
+
+        function refreshFavorite() {
+          refreshPending = false;
           if (Lampa.Favorite.read) Lampa.Favorite.read();
           else {
             Lampa.Favorite.init();

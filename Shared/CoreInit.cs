@@ -25,6 +25,14 @@ public class CoreInit
     public static readonly HashSet<string> CompressionMimeTypes
         = ResponseCompressionDefaults.MimeTypes.Concat(["image/svg+xml"]).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Cookie, которые ставит сам сервер. Сторонним сервисам (CubProxy) они не пересылаются.
+    /// Модуль со своей cookie добавляет её имя сюда.
+    /// </summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> ownCookies = new(
+        [new("accspasswd", 0), new("aesgcmkey", 0), new("loguser_session", 0)],
+        StringComparer.OrdinalIgnoreCase);
+
     public static bool ContainsMimeTypes(string contentType)
     {
         if (!conf.listen.compression || string.IsNullOrEmpty(contentType))

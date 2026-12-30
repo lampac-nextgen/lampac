@@ -135,16 +135,31 @@ public class PlaywrightBase
     #region IframeUrl
     public static string IframeUrl(string link) => $"http://{CoreInit.conf.listen.localhost}:{CoreInit.conf.listen.port}/api/chromium/iframe?src={HttpUtility.UrlEncode(link)}";
 
-    public static string IframeHtml(string link) => $@"<html lang=""ru"">
+    public static string IframeHtml(string link)
+    {
+        // адрес без схемы ("//host/path") на https-странице браузер открывал как https
+        if (link != null && link.StartsWith("//"))
+            link = "https:" + link;
+
+        // в src попадает только абсолютный http(s)-адрес, закодированный как значение атрибута
+        string src = string.Empty;
+
+        if (Uri.TryCreate(link, UriKind.Absolute, out Uri uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            src = HttpUtility.HtmlAttributeEncode(link);
+        else
+            Console.WriteLine("Playwright: IframeHtml skipped a link that is not an absolute http(s) address"); // сам адрес не пишем: в нём токен источника
+
+        return $@"<html lang=""ru"">
                 <head>
                     <meta charset=""UTF-8"">
                     <meta http-equiv=""X-UA-Compatible"" content=""IE=edge"">
                     <meta name=""viewport"" content=""width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"">
                 </head>
                 <body>
-                    <iframe id=""player"" width=""560"" height=""400"" src=""{link}"" frameborder=""0"" allow=""*"" allowfullscreen></iframe>
+                    <iframe id=""player"" width=""560"" height=""400"" src=""{src}"" frameborder=""0"" allow=""*"" allowfullscreen></iframe>
                 </body>
             </html>";
+    }
     #endregion
 
     #region AbortOrCache

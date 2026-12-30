@@ -146,6 +146,9 @@ namespace OidcAuth
                 JwksVerifier.ClearCache();
             }
 
+            // cookie админ-сессии не должна уходить сторонним сервисам вместе с запросами Lampa
+            CoreInit.ownCookies[string.IsNullOrWhiteSpace(conf.admin?.cookieName) ? "oidc_admin" : conf.admin.cookieName.Trim()] = 0;
+
             if (CoreInit.conf != null && conf.enable && conf.overrideDeny)
                 CoreInit.conf.accsdb.enable = true;
 

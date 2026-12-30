@@ -37,15 +37,25 @@ await Check("http://10.0.0.20:8090/stream?link=x", "ResponseHeaders", "sourceUrl
 Shared.Services.Http.RedirectTo = null;
 GStreamer.ModInit.conf.trusted_origins = null;
 await Check("http://10.0.0.20:8090/stream?link=x", "Uri");
-Console.WriteLine("source URL checks passed");
+// A delayed remove for a previous incarnation must not remove its replacement.
+var first = await GService.GetOrAdd("https://example.com/video.mkv", "lifecycle");
+if (first.task == null) throw new Exception("Initial add failed");
+var same = await GService.GetOrAdd("https://example.com/video.mkv", "lifecycle");
+if (same.task?.id != first.task.id) throw new Exception("Live task was not reused");
+if (!GService.TryRemove(first.task.id)) throw new Exception("Initial remove failed");
+var next = await GService.GetOrAdd("https://example.com/video.mkv", "lifecycle");
+if (next.task == null || next.task.id == first.task.id) throw new Exception("Recreated task reused the old ID");
+if (GService.TryRemove(first.task.id) || GService.Get(next.task.id) == null) throw new Exception("Stale remove affected the replacement");
+GService.TryRemove(next.task.id);
+Console.WriteLine("source URL and task identity checks passed");
 
 static async Task Check(string url, string expected, string addExpected = null, bool probeOnly = true) {
     if (probeOnly) {
         var result = await GService.GetProbe(url);
         if (result.error != expected) throw new Exception($"Probe {url}: expected {expected ?? "success"}, got {result.error}");
     }
-    GService.TryRemove(1);
     var added = await GService.GetOrAdd(url, "test");
+    if (added.task != null) GService.TryRemove(added.task.id);
     var want = addExpected ?? expected;
     if (added.error != want) throw new Exception($"Add {url}: expected {want ?? "success"}, got {added.error}");
 }
@@ -84,5 +94,5 @@ namespace GStreamer.Services {
     public static class GSProbe { public static Task<GStreamer.Models.ProbeInfo> Get(string url) => Task.FromResult(new GStreamer.Models.ProbeInfo()); }
     public static class HdrToneMappingBackend { public static bool IsAvailable = true; public static string UnavailableError = "hdr"; }
     public static class MatroskaCueReader { public static Task<GStreamer.Models.CueTimeline> Read(string url, long? length, long duration) => Task.FromResult<GStreamer.Models.CueTimeline>(null); }
-    public class GStask { public GStask(GStreamer.Models.ProbeInfo p, GStreamer.Conf c, string s, ulong id, string uid, int a, long? l, GStreamer.Models.CueTimeline cue) {user_uid=uid;} public bool IsDead, IsFrozen; public string user_uid; public DateTime lastActive=DateTime.UtcNow; public void UpdateLastActive() {} public void Dispose() {} public void Frozen() {} }
+    public class GStask { public GStask(GStreamer.Models.ProbeInfo p, GStreamer.Conf c, string s, ulong id, string uid, int a, long? l, GStreamer.Models.CueTimeline cue) {user_uid=uid;this.id=id;} public ulong id; public bool IsDead, IsFrozen; public ulong RequestKey; public System.Threading.SemaphoreSlim semaphore = new(1, 1); public void RetireAndDispose() { Dispose(); } public string user_uid; public DateTime lastActive=DateTime.UtcNow; public void UpdateLastActive() {} public void Dispose() {} public void Frozen() {} }
 }

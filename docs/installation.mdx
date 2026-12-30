@@ -191,7 +191,7 @@ cd publish && dotnet Core.dll
 В репозитории есть отдельный `docker-compose.dev.yaml` для разработки на порту **29118** с включёнными томами по умолчанию:
 
 ```bash
-mkdir -p lampac-docker/config lampac-docker/plugins
+mkdir -p lampac-docker/config lampac-docker/plugins lampac-docker/cache lampac-docker/database
 cp config/example.init.conf lampac-docker/config/development.init.conf
 # В development.init.conf установите: "listen"."port": 29118
 

@@ -209,10 +209,9 @@ deny.js:  опрос GET /tgbot/qr/status?session=... → { status: confirmed, t
 ```json
 {
   "id": "987654321",
-  "tg_id": 123456789,
   "group": 1,
   "expires": "2126-01-01T00:00:00Z",
-  "comment": "@ivanov / Иван",
+  "comment": "@ivanov / 123456789",
   "ban": false
 }
 ```
@@ -220,8 +219,10 @@ deny.js:  опрос GET /tgbot/qr/status?session=... → { status: confirmed, t
 Модулю важны три поля:
 
 - `id` - токен, он же пароль и то, чем входит экран входа;
-- `tg_id` - Telegram ID числом (не username), по нему бот находит запись;
+- `comment` - бот пишет `@username / tg_id` (при отсутствии username — только `tg_id`); Telegram ID из комментария используется для поиска записи и переживает сохранение формы в AdminPanel;
 - `ban` - доступ активен, пока `false`.
+
+Username может меняться, поэтому комментарий обновляется при обращениях пользователя к боту и при открытии списка `/users`. Поле `tg_id` из старых файлов читается как fallback, но при первом сохранении переносится в `comment` и удаляется из файла.
 
 `expires` модуль не проверяет - это поле только для ядра Lampac.
 
