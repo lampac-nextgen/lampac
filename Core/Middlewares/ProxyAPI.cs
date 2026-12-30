@@ -371,12 +371,29 @@ public partial class ProxyAPI
         }
         catch (TaskCanceledException)
         {
+            UpstreamFailed(httpContext, StatusCodes.Status504GatewayTimeout);
         }
         catch (Exception ex)
         {
             if (CoreInit.conf.serilog)
                 Serilog.Log.Error(ex, "CatchId={CatchId}", "id_1wmuzgfc");
+
+            UpstreamFailed(httpContext, StatusCodes.Status502BadGateway);
         }
+    }
+
+    /// <summary>
+    /// Источник не ответил (DNS, соединение, таймаут). Без кода ошибки клиент получил бы пустой ответ 200,
+    /// и плеер сообщал бы о повреждённом манифесте.
+    /// </summary>
+    static void UpstreamFailed(HttpContext httpContext, int statusCode)
+    {
+        if (httpContext.Response.HasStarted || httpContext.RequestAborted.IsCancellationRequested)
+            return;
+
+        httpContext.Response.StatusCode = statusCode;
+        httpContext.Response.ContentLength = null;
+        httpContext.Response.Headers.Remove("Content-Range");
     }
 
     internal static bool IsBinaryMediaContentType(string contentType)
