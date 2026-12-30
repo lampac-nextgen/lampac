@@ -167,9 +167,18 @@ public static class DashProxy
                 ms.Write(buffer, 0, read);
             }
 
+            // кодировка из Content-Type, как делал ReadAsStringAsync; без неё или с неизвестной - UTF-8
+            Encoding encoding = Encoding.UTF8;
+            string charset = response.Content.Headers.ContentType?.CharSet?.Trim('"');
+
+            if (!string.IsNullOrEmpty(charset))
+            {
+                try { encoding = Encoding.GetEncoding(charset); } catch { }
+            }
+
             // StreamReader снимает BOM, с которым XDocument.Parse не разбирает манифест
             ms.Position = 0;
-            using var reader = new StreamReader(ms, Encoding.UTF8);
+            using var reader = new StreamReader(ms, encoding);
             return reader.ReadToEnd();
         }
         catch
