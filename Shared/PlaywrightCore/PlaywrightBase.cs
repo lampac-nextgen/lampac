@@ -137,10 +137,17 @@ public class PlaywrightBase
 
     public static string IframeHtml(string link)
     {
+        // адрес без схемы ("//host/path") на https-странице браузер открывал как https
+        if (link != null && link.StartsWith("//"))
+            link = "https:" + link;
+
         // в src попадает только абсолютный http(s)-адрес, закодированный как значение атрибута
-        string src = Uri.TryCreate(link, UriKind.Absolute, out Uri uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-            ? HttpUtility.HtmlAttributeEncode(link)
-            : string.Empty;
+        string src = string.Empty;
+
+        if (Uri.TryCreate(link, UriKind.Absolute, out Uri uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            src = HttpUtility.HtmlAttributeEncode(link);
+        else
+            Console.WriteLine("Playwright: IframeHtml skipped a link that is not an absolute http(s) address"); // сам адрес не пишем: в нём токен источника
 
         return $@"<html lang=""ru"">
                 <head>
