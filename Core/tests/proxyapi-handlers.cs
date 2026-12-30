@@ -96,7 +96,7 @@ try
             Require(selected?.uri == expected, "wrong OR destination");
             Require(transport.Sends.Count == (cancelPrimary ? 0 : 1), "unexpected send after OR redirect/cancellation");
             if (!cancelPrimary)
-                Require(transport.Sends[0] == "base", "OR probe used wrong client");
+                Require(transport.Sends[0] == "proxyimg", "OR probe used wrong client");
         });
     }
 

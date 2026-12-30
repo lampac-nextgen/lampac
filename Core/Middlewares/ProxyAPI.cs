@@ -192,7 +192,7 @@ public partial class ProxyAPI
                     try
                     {
                         var clientor = FriendlyHttp.MessageClient(
-                            "base",
+                            "proxyimg",
                             Http.HandlerOrNull(servUri, decryptLink.proxy),
                             out bool disposeHttpClientor,
                             findNoRedirectClient: false
