@@ -59,16 +59,11 @@ public static class SafeHttpUrl
     {
         Exception last = null;
 
-        // прокси из переменных окружения (HTTPS_PROXY и т.п.) часто стоит на loopback или в локальной сети:
-        // соединение с ним разрешено, имя назначения резолвит он сам - как и при WebProxy из конфигурации
-        Uri target = context.InitialRequestMessage?.RequestUri;
-        Uri envProxy = target != null && !HttpClient.DefaultProxy.IsBypassed(target) ? HttpClient.DefaultProxy.GetProxy(target) : null;
-        bool toProxy = envProxy != null && envProxy.Port == context.DnsEndPoint.Port &&
-            string.Equals(envProxy.IdnHost, context.DnsEndPoint.Host, StringComparison.OrdinalIgnoreCase);
+        bool toProxy = IsEnvironmentProxy(context.DnsEndPoint);
 
         foreach (IPAddress address in await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, cancellationToken).ConfigureAwait(false))
         {
-            if (!toProxy && IsPrivateAddress(address))
+            if (!toProxy && !IsConnectAllowed(context.DnsEndPoint.Host, address))
                 continue;
 
             Socket socket = null;
@@ -87,6 +82,50 @@ public static class SafeHttpUrl
         }
 
         throw last ?? new HttpRequestException($"address of {context.DnsEndPoint.Host} is not allowed");
+    }
+
+    /// <summary>
+    /// Частные адреса, соединение с которыми разрешил оператор: имя хоста, ip или подсеть (serverproxy.allow_private).
+    /// </summary>
+    public static Func<IEnumerable<string>> AllowPrivate { get; set; }
+
+    static bool IsConnectAllowed(string host, IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
+        if (!IsPrivateAddress(address) || fakeIp.Contains(address))
+            return true;
+
+        foreach (string entry in AllowPrivate?.Invoke() ?? [])
+        {
+            if (string.Equals(entry, host, StringComparison.OrdinalIgnoreCase) ||
+                (IPAddress.TryParse(entry, out IPAddress ip) && ip.Equals(address)) ||
+                (System.Net.IPNetwork.TryParse(entry, out var network) && network.Contains(address)))
+                return true;
+        }
+
+        return false;
+    }
+
+    // DNS в режиме fake-ip (sing-box, Clash, podkop) отвечает адресами отсюда на любое имя, настоящий адрес знает только он
+    static readonly System.Net.IPNetwork fakeIp = System.Net.IPNetwork.Parse("198.18.0.0/15");
+
+    /// <summary>
+    /// Прокси из переменных окружения часто стоит на loopback или в локальной сети: соединение с ним разрешено,
+    /// имя назначения резолвит он сам - как и при WebProxy из конфигурации. Адрес запроса здесь не помогает:
+    /// при https через прокси это служебный CONNECT, поэтому сравниваются оба прокси, для http и для https.
+    /// </summary>
+    static bool IsEnvironmentProxy(DnsEndPoint endPoint)
+    {
+        foreach (string url in new[] { "http://example.com/", "https://example.com/" })
+        {
+            Uri proxy = HttpClient.DefaultProxy.GetProxy(new Uri(url));
+            if (proxy != null && proxy.Port == endPoint.Port && string.Equals(proxy.IdnHost, endPoint.Host, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     static bool IsPrivateAddress(IPAddress address)

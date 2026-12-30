@@ -73,6 +73,7 @@ public class Startup
     public void ConfigureServices(IServiceCollection services)
     {
         var init = CoreInit.conf;
+        SafeHttpUrl.AllowPrivate = () => CoreInit.conf.serverproxy.allow_private;
         var mods = init.BaseModule;
 
         serviceCollection = services;
