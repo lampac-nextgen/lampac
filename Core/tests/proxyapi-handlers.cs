@@ -28,7 +28,7 @@ var originalLogger = Log.Logger;
 var sink = new ErrorSink();
 Log.Logger = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
 var transport = new MemoryFactory();
-int failed = 0;
+int failed = 0, total = 0;
 try
 {
     CoreInit.conf.serverproxy.enable = true;
@@ -100,7 +100,30 @@ try
         });
     }
 
-    Console.WriteLine($"ProxyAPI self-check: {10 - failed}/10 passed");
+    EventListener.ProxyApiCreateHttpRequest = null;
+
+    foreach (bool dash in new[] { false, true })
+    foreach (var (host, status) in new[] { ("down.example", 502), ("slow.example", 504), ("broken.example", 502) })
+    {
+        await Check($"upstream failure: {host}, dash={dash}", async () =>
+        {
+            // without a status the player got an empty 200 instead of an error
+            var context = await Invoke($"https://{host}/", dash);
+            sink.Errors.Clear(); // the failure itself is logged
+            Require(context.Response.StatusCode == status, $"expected {status}, got {context.Response.StatusCode}");
+            Require(context.Response.ContentLength == null, "Content-Length of the failed response was kept");
+            Require(!context.Response.Headers.ContainsKey("Content-Range"), "Content-Range of the failed response was kept");
+            Require(context.Response.Headers.ContentSecurityPolicy == "sandbox", "sandbox header was lost");
+        });
+    }
+
+    await Check("client disconnect is not reported as an upstream error", async () =>
+    {
+        var context = await Invoke("https://slow.example/", false, new CancellationToken(true));
+        Require(context.Response.StatusCode == 200, $"status was changed to {context.Response.StatusCode}");
+    });
+
+    Console.WriteLine($"ProxyAPI self-check: {total - failed}/{total} passed");
 }
 finally
 {
@@ -114,6 +137,7 @@ return failed == 0 ? 0 : 1;
 
 async Task Check(string name, Func<Task> check)
 {
+    total++;
     transport.Sends.Clear();
     transport.SawHeader = false;
     sink.Errors.Clear();
@@ -132,9 +156,9 @@ async Task Check(string name, Func<Task> check)
     }
 }
 
-static async Task<DefaultHttpContext> Invoke(string url, bool dash)
+static async Task<DefaultHttpContext> Invoke(string url, bool dash, CancellationToken aborted = default)
 {
-    var context = new DefaultHttpContext();
+    var context = new DefaultHttpContext { RequestAborted = aborted };
     context.Request.Method = "GET";
     context.Request.Scheme = "http";
     context.Request.Host = new HostString("proxy.example");
@@ -174,10 +198,28 @@ sealed class MemoryFactory : IHttpClientFactory
         {
             owner.Sends.Add(name);
             owner.SawHeader = request.Headers.Contains("X-Check");
+            switch (request.RequestUri.Host)
+            {
+                case "down.example": throw new HttpRequestException("name does not resolve");
+                case "slow.example": throw new TaskCanceledException();
+                case "broken.example":
+                    var content = new StreamContent(new BrokenStream());
+                    content.Headers.ContentLength = 100;
+                    content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(0, 99, 100);
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content });
+            }
+
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(new byte[] { 1, 2, 3 })
             });
         }
     }
+}
+
+// the connection drops before the first byte of the body
+sealed class BrokenStream : MemoryStream
+{
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => throw new IOException("connection reset");
 }
