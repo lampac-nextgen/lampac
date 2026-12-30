@@ -495,7 +495,7 @@ public class VibixController : BaseOnlineController
                         {
                             string target = kinopoisk_id > 0
                                 ? $"data-type=\"kp\" data-id=\"{kinopoisk_id}\""
-                                : $"data-type=\"imdb\" data-id=\"{imdb_id}\"";
+                                : $"data-type=\"imdb\" data-id=\"{System.Net.WebUtility.HtmlEncode(imdb_id)}\"";
 
                             await route.FulfillAsync(new RouteFulfillOptions
                             {
