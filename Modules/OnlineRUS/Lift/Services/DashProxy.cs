@@ -294,7 +294,7 @@ public class LiftDashController : Controller
         Response.Headers.ContentSecurityPolicy = "sandbox";
     }
 
-    string ProxyBase => $"{Request.Scheme}://{Request.Host}{DashProxy.Prefix}";
+    string ProxyBase => CoreInit.Host(HttpContext, DashProxy.Prefix);
 
     [HttpGet]
     [Route("lift-dash/{token}/manifest.mpd")]
