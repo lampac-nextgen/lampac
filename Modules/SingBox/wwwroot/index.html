@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Lampac · SingBox VPN Router</title>
+<link rel="stylesheet" href="/singbox/style.css" />
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">
+      <span id="status-dot" class="brand-dot"></span>
+      <span>SingBox Router</span>
+    </div>
+    <div class="tabs">
+      <button class="tab active" data-tab="flow">Визуальный граф</button>
+      <button class="tab" data-tab="profiles">VPN профили</button>
+      <button class="tab" data-tab="domains">Умный режим</button>
+      <button class="tab" data-tab="configs">Текстовые конфиги</button>
+      <button class="tab" data-tab="logs">Логи</button>
+    </div>
+    <div class="spacer"></div>
+    <span id="status-pill" class="pill">Загрузка…</span>
+    <button id="btn-save-all" class="btn btn-primary">Сохранить и применить</button>
+  </div>
+
+  <div class="main">
+    <!-- TAB 1: n8n-style Visual Flow Canvas -->
+    <div id="view-flow" class="view active">
+      <div id="canvas-wrap" class="canvas-wrap">
+        <div class="canvas-toolbar">
+          <button id="btn-add-source" class="btn btn-sm">+ Источник / Домен</button>
+          <button id="btn-add-vpn" class="btn btn-sm">+ VPN (URI / JSON)</button>
+          <button id="btn-auto-layout" class="btn btn-sm">Авто-раскладка</button>
+          <button id="btn-zoom-in" class="btn btn-sm">+</button>
+          <button id="btn-zoom-out" class="btn btn-sm">−</button>
+          <button id="btn-zoom-reset" class="btn btn-sm">100%</button>
+        </div>
+        <div id="canvas-stage" class="canvas-stage">
+          <svg id="edges-svg" class="edges-svg"></svg>
+          <div id="nodes-layer"></div>
+        </div>
+        <div class="canvas-legend">
+          <span>Тяните от правого порта к левому для связи</span>
+          <span>Клик по линии — удалить связь</span>
+          <span>Клик по блоку — настройки</span>
+        </div>
+      </div>
+      <div id="inspector" class="inspector">
+        <h3>Инспектор узла</h3>
+        <div id="inspector-body" class="field">
+          <p style="color:var(--muted);margin:0">Выберите любой блок на холсте, чтобы настроить источник, VPN-профиль или параметры умного роутера.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: VPN Profiles -->
+    <div id="view-profiles" class="view">
+      <div class="page">
+        <div class="card">
+          <div class="row">
+            <h3 style="margin-right:auto">VPN Outbounds</h3>
+            <button id="btn-open-import" class="btn btn-primary">+ Импорт URI / подписки / JSON</button>
+            <button id="btn-test-all" class="btn">Проверить все VPN</button>
+          </div>
+          <div style="overflow-x:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID / Название</th>
+                  <th>Протокол</th>
+                  <th>Сервер</th>
+                  <th>Приоритет</th>
+                  <th>Пинг / IP</th>
+                  <th>Статус</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="profiles-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: Smart Mode & Domains -->
+    <div id="view-domains" class="view">
+      <div class="page">
+        <div class="grid-2">
+          <div class="card">
+            <h3>Политика умного режима</h3>
+            <label class="check"><input id="sm-enable" type="checkbox" /> Включить умный режим</label>
+            <label class="check"><input id="sm-global" type="checkbox" /> Глобальный умный режим (для всех доменов без ручных правил)</label>
+            <label class="check"><input id="sm-direct" type="checkbox" /> Участвовать напрямую (<code>direct</code> в пуле проверки)</label>
+            <label class="check"><input id="sm-prefer-direct" type="checkbox" /> Предпочитать <code>direct</code>, если он работает</label>
+            <label class="check"><input id="sm-geo404" type="checkbox" /> Сравнительная детекция geo-404 (если другие VPN дают 2xx/3xx → 404 считается отказом)</label>
+            <div class="row">
+              <div class="field" style="flex:1">
+                <label>Таймаут проверки (мс)</label>
+                <input id="sm-timeout" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>Cooldown при сбое (сек)</label>
+                <input id="sm-cooldown" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>Перепроверка (мин)</label>
+                <input id="sm-reprobe" type="number" class="input" />
+              </div>
+            </div>
+            <div class="field">
+              <label>HTTP-статусы отказа (через запятую)</label>
+              <input id="sm-statuses" class="input mono" />
+            </div>
+            <div class="field">
+              <label>Заголовки отказа (по одному в строке: <code>Header-Name: подстрока</code> или просто <code>Header-Name</code>)</label>
+              <textarea id="sm-headers" rows="5" class="textarea"></textarea>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Ручная проверка домена / URL по всем VPN</h3>
+            <p style="color:var(--muted);margin:0;font-size:13px">
+              Проверяет URL одновременно через все включённые VPN (и <code>direct</code>, если активен), сравнивает ответы, отсеивает geo-404 и сохраняет список рабочих VPN для мгновенного failover.
+            </p>
+            <div class="row">
+              <input id="probe-url-input" class="input" style="flex:1" placeholder="https://rezka.ag/ или домен" />
+              <button id="btn-run-probe" class="btn btn-primary">Проверить все VPN</button>
+            </div>
+            <div id="probe-preview"></div>
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+            <div class="row">
+              <h3 style="margin-right:auto">Keepalive и авто-перезапуск VPN</h3>
+              <button id="btn-keepalive-check" class="btn btn-sm">Проверить сейчас</button>
+            </div>
+            <label class="check"><input id="ka-enable" type="checkbox" /> Включить фоновый keepalive и failover</label>
+            <label class="check"><input id="ka-restart" type="checkbox" /> Перезапускать локальный <code>sing-box</code> при падении всех VPN</label>
+            <div class="row">
+              <div class="field" style="flex:1">
+                <label>Интервал (сек)</label>
+                <input id="ka-interval" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>Порог сбоев</label>
+                <input id="ka-threshold" type="number" class="input" />
+              </div>
+              <div class="field" style="flex:1">
+                <label>WG keepalive (сек)</label>
+                <input id="ka-wg" type="number" class="input" />
+              </div>
+            </div>
+            <div class="field">
+              <label>URL проверки живости</label>
+              <input id="ka-url" class="input mono" />
+            </div>
+            <div id="ka-meta" style="font-size:12px;color:var(--muted)"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <h3 style="margin-right:auto">Привязки доменов (Sticky до первой ошибки)</h3>
+            <button id="btn-refresh-bindings" class="btn btn-sm">Обновить</button>
+            <button id="btn-clear-bindings" class="btn btn-sm btn-danger">Сбросить все</button>
+          </div>
+          <div style="overflow-x:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Домен</th>
+                  <th>Активный VPN</th>
+                  <th>Доступный пул (сравнение всех VPN)</th>
+                  <th>Сбои / Ошибка</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="bindings-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: Text Config Editors -->
+    <div id="view-configs" class="view">
+      <div class="page">
+        <div class="grid-2">
+          <div class="card">
+            <div class="row">
+              <h3 style="margin-right:auto">state.json (профили, правила, smart-политика)</h3>
+              <button id="btn-apply-state-json" class="btn btn-primary btn-sm">Применить state.json</button>
+            </div>
+            <textarea id="txt-state-json" rows="26" class="textarea"></textarea>
+          </div>
+
+          <div class="card">
+            <div class="row">
+              <h3 style="margin-right:auto">sing-box config.json (override или автогенерация)</h3>
+              <button id="btn-clear-custom-cfg" class="btn btn-sm">Сбросить на автогенерацию</button>
+              <button id="btn-apply-custom-cfg" class="btn btn-primary btn-sm">Сохранить override</button>
+            </div>
+            <p style="margin:0;font-size:12px;color:var(--muted)">
+              По умолчанию конфиг генерируется автоматически из профилей. Отредактируйте и нажмите «Сохранить override», чтобы использовать собственный raw <code>sing-box</code> JSON.
+            </p>
+            <textarea id="txt-singbox-json" rows="24" class="textarea"></textarea>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: Logs -->
+    <div id="view-logs" class="view">
+      <div class="page">
+        <div class="card" style="flex:1">
+          <div class="row">
+            <h3 style="margin-right:auto">Логи sing-box и умного роутера</h3>
+            <button id="btn-refresh-logs" class="btn btn-sm">Обновить</button>
+            <button id="btn-restart-proc" class="btn btn-primary btn-sm">Перезапустить sing-box</button>
+          </div>
+          <div id="logs-box" class="logs-box"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Import Modal -->
+<div id="modal-import" class="modal-bg">
+  <div class="modal">
+    <div class="row">
+      <h3 style="margin:0;margin-right:auto">Добавить / импортировать VPN</h3>
+      <button id="btn-close-import" class="btn btn-sm">✕</button>
+    </div>
+    <div class="field">
+      <label>URI (vless://, vmess://, trojan://, ss://, hy2://, tuic://, wg://, socks5://, http://) или raw sing-box outbound JSON (можно несколько строк)</label>
+      <textarea id="imp-text" rows="7" class="textarea" placeholder="vless://uuid@de.example.com:443?security=reality&sni=example.com&pbk=...#Germany"></textarea>
+    </div>
+    <div class="field">
+      <label>Или URL подписки (subscription URL — base64 или список URI)</label>
+      <input id="imp-sub" class="input" placeholder="https://sub.example.com/..." />
+    </div>
+    <label class="check"><input id="imp-replace" type="checkbox" /> Заменить старые профили из этой подписки</label>
+    <div class="row" style="justify-content:flex-end">
+      <button id="btn-do-import" class="btn btn-primary">Импортировать</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="/singbox/app.js"></script>
+</body>
+</html>
