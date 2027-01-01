@@ -60,14 +60,16 @@ public class LiftController : BaseOnlineController<ModuleConf>
         if (await IsRequestBlocked(rch: true))
             return badInitMsg;
 
+        string key = $"lift5:{init.dash}:{init.qualitys}:{orid}:{title}:{original_title}:{year}:{serial}";
+
         #region checksearch
         if (checksearch)
         {
-            if (orid == 0 && kinopoisk_id == 0 && string.IsNullOrWhiteSpace(imdb_id) && string.IsNullOrWhiteSpace(title))
+            if (orid <= 0 && string.IsNullOrWhiteSpace(original_title) && string.IsNullOrWhiteSpace(title))
                 return Content("{\"rch\":false}", "application/json; charset=utf-8");
 
-            var check = await InvokeCacheResult<EmbedModel>($"lift4:check:{imdb_id}:{kinopoisk_id}:{orid}:{title}:{year}:{serial}", 30,
-                () => oninvk.Embed(imdb_id, kinopoisk_id, orid, title, original_title, year, serial),
+            var check = await InvokeCacheResult<PlaylistModel>(key + ":check", 30,
+                () => oninvk.Playlist(orid, title, original_title, year, serial),
                 textJson: true);
 
             string badge = check.IsSuccess ? oninvk.Badge(check.Value) : null;
@@ -79,12 +81,12 @@ public class LiftController : BaseOnlineController<ModuleConf>
         }
         #endregion
 
-        if (orid == 0 && kinopoisk_id == 0 && string.IsNullOrWhiteSpace(imdb_id) && string.IsNullOrWhiteSpace(title))
+        if (orid <= 0 && string.IsNullOrWhiteSpace(original_title) && string.IsNullOrWhiteSpace(title))
             return OnError();
 
     rhubFallback:
-        var cache = await InvokeCacheResult<EmbedModel>($"lift4:view:{imdb_id}:{kinopoisk_id}:{orid}:{title}:{year}:{serial}", 20,
-            () => oninvk.Embed(imdb_id, kinopoisk_id, orid, title, original_title, year, serial),
+        var cache = await InvokeCacheResult<PlaylistModel>(key + ":view", 20,
+            () => oninvk.Playlist(orid, title, original_title, year, serial),
             textJson: true);
 
         if (IsRhubFallback(cache))
@@ -92,16 +94,13 @@ public class LiftController : BaseOnlineController<ModuleConf>
 
         return ContentTpl(cache, () => oninvk.Tpl(
             cache.Value,
-            imdb_id,
-            kinopoisk_id,
-            orid,
             title,
             original_title,
             s,
             rjson,
             selectedVoice: voice,
             vast: init.vast,
-            headers: init.streamproxy ? null : httpHeaders(init.embedhost, init.headers_stream)
+            headers: init.streamproxy ? null : httpHeaders(init.host, init.headers_stream)
         ));
     }
 
@@ -117,7 +116,7 @@ public class LiftController : BaseOnlineController<ModuleConf>
             return badInitMsg;
 
     rhubFallback:
-        var cache = await InvokeCacheResult<List<LiftItem>>($"lift3:search:{title}:{year}:{serial}", 40, textJson: true, onget: async e =>
+        var cache = await InvokeCacheResult<List<LiftItem>>($"lift5:search:{title}:{year}:{serial}", 40, textJson: true, onget: async e =>
         {
             var items = await oninvk.Search(title);
 

@@ -2,57 +2,41 @@ using System.Collections.Generic;
 
 namespace Lift;
 
-public class EmbedModel
+public class PlaylistModel : Media
 {
-    public Movie movie { get; set; }
-
-    public SerialModel[] serial { get; set; }
-
-    /// <summary>Максимальная эффективная высота (для бейджа), 0 — неизвестно.</summary>
+    public long franchise_id { get; set; }
+    public SerialModel[] seasons { get; set; }
     public int height { get; set; }
+    public List<Quality> qualities { get; set; }
 }
 
-public class Movie
+public class Media
 {
-    public string name { get; set; }
-
-    public string voicename { get; set; }
-
-    public string[] voices { get; set; }
-
-    public string hls { get; set; }
-
-    public string dash { get; set; }
-
+    public Streams streams { get; set; }
+    public Audio audio { get; set; }
     public Cc[] cc { get; set; }
 
-    /// <summary>Варианты качества из master.m3u8 (только для фильмов).</summary>
-    public List<Quality> qualities { get; set; }
+    public string dash => DashProxy.Allowed(streams?.dash_vp9) ? streams.dash_vp9
+        : DashProxy.Allowed(streams?.dash_av1) ? streams.dash_av1 : null;
+    public string hls => DashProxy.Allowed(streams?.hls) ? streams.hls : null;
+}
 
-    /// <summary>Качества из DASH-манифеста (VP9).</summary>
-    public List<Quality> dashqualities { get; set; }
+public class Streams
+{
+    public string hls { get; set; }
+    public string dash_vp9 { get; set; }
+    public string dash_av1 { get; set; }
 }
 
 public class SerialModel
 {
     public int season { get; set; }
-
     public Episode[] episodes { get; set; }
 }
 
-public class Episode
+public class Episode : Media
 {
     public string episode { get; set; }
-
-    public string hls { get; set; }
-
-    public string dasha { get; set; }
-
-    public string dash { get; set; }
-
-    public Cc[] cc { get; set; }
-
-    public Audio audio { get; set; }
 }
 
 public class Audio

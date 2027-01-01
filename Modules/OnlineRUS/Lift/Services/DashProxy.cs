@@ -16,10 +16,7 @@ using System.Threading.Tasks;
 namespace Lift;
 
 /// <summary>
-/// Прокси для DASH-манифеста Lift. CDN interkh.com отдаёт сегменты только
-/// с Android-UA, поэтому MPD и все его сегменты должны идти через Lampac.
-/// Манифест переписывается: каждый BaseURL получает свой токен, а игрок
-/// запрашивает сегменты уже у Lampac.
+/// Прокси DASH-манифеста и сегментов Lift с проверкой адресов CDN.
 /// </summary>
 public static class DashProxy
 {
@@ -93,28 +90,8 @@ public static class DashProxy
         if (uri == null || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return false;
 
-        return uri.Host.Equals("interkh.com", StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith(".interkh.com", StringComparison.OrdinalIgnoreCase);
-    }
-
-    // Формат адреса сегмента из cdn.js Lift. По прямой ссылке CDN может вернуть заставку с HTTP 200.
-    internal static Uri SegmentUri(Uri uri)
-    {
-        if (!Allowed(uri) || uri.AbsolutePath.StartsWith("/x-en-x/", StringComparison.Ordinal))
-            return uri;
-
-        const string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-        const string alphabet = "DlChEXitLONYRkFjAsnBbymWzSHMqKPgQZpvwerofJTVdIuUcxaG";
-        long hour = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1800) / 3600;
-        var path = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{hour}/{uri.PathAndQuery}")).ToCharArray();
-        for (int i = 0; i < path.Length; i++)
-        {
-            int index = letters.IndexOf(path[i]);
-            if (index >= 0)
-                path[i] = alphabet[index];
-        }
-
-        return new Uri(uri, "/x-en-x/" + new string(path));
+        return uri.Host.Equals("infronix.ws", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".infronix.ws", StringComparison.OrdinalIgnoreCase);
     }
 
     public static void AddHeaders(HttpRequestMessage request, ModuleConf init)
@@ -207,7 +184,7 @@ public static class DashProxy
         }
     }
 
-    // Lift uses lang="ruN" for the zero-based audio.names index.
+    // Lift uses lang="ru0"…"ru9", "r10"… for the zero-based audio.names index.
     // AdaptationSet.id is NOT the audio index.
     public static string SelectAudio(string mpd, int audio)
     {
@@ -221,7 +198,7 @@ public static class DashProxy
             if (periods.Count == 0)
                 return null;
 
-            string lang = "ru" + audio.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string lang = (audio < 10 ? "ru" : "r") + audio.ToString(System.Globalization.CultureInfo.InvariantCulture);
             bool found = false;
             foreach (var period in periods)
             {
@@ -364,7 +341,7 @@ public class LiftDashController : Controller
 
         string target = baseUrl.TrimEnd('/') + "/" + (path ?? string.Empty) + Request.QueryString;
 
-        if (!Uri.TryCreate(target, UriKind.Absolute, out var segment) || !DashProxy.Allowed(segment))
+        if (!DashProxy.Allowed(target))
         {
             Response.StatusCode = 404;
             return;
@@ -372,7 +349,7 @@ public class LiftDashController : Controller
 
         try
         {
-            using var response = await DashProxy.Send(DashProxy.SegmentUri(segment).AbsoluteUri, ModInit.conf, Request.Headers.Range.ToString(), HttpContext.RequestAborted);
+            using var response = await DashProxy.Send(target, ModInit.conf, Request.Headers.Range.ToString(), HttpContext.RequestAborted);
 
             if (response == null)
             {
