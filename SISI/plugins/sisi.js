@@ -1162,6 +1162,20 @@
       Lampa.SettingsApi.addParam({
         component: 'sisi',
         param: {
+          name: 'sisi_show_in_menu',
+          type: 'trigger',
+          values: '',
+          "default": true
+        },
+        field: {
+          name: 'Отображать в меню',
+          description: 'Показывать раздел Клубничка в главном меню'
+        },
+        onRender: function onRender(item) {}
+      });
+      Lampa.SettingsApi.addParam({
+        component: 'sisi',
+        param: {
           name: 'sisi_preview',
           type: 'trigger',
           values: '',
@@ -1189,7 +1203,36 @@
       });
     }
 
+    function getMenuButton() {
+      return $('.menu .menu__list').eq(0).find('[data-action="sisi"]');
+    }
+
+    function syncMenuButton() {
+      if (window.lampa_settings.sisi_app) return;
+
+      var button = getMenuButton();
+      var show = Lampa.Storage.field('sisi_show_in_menu') !== false;
+
+      if (show) {
+        if (!button.length) add();
+      } else {
+        button.remove();
+      }
+    }
+
+    function watchMenuSetting() {
+      if (window.sisi_show_in_menu_watcher_ready) return;
+      window.sisi_show_in_menu_watcher_ready = true;
+
+      Lampa.Storage.listener.follow('change', function (e) {
+        if (e.name == 'sisi_show_in_menu') syncMenuButton();
+      });
+    }
+
     function add() {
+      if (Lampa.Storage.field('sisi_show_in_menu') === false) return;
+      if (getMenuButton().length) return;
+
       var button = $(sisiMenuItemHtml(Lampa.Lang.translate('lampac_sisiname')));
 
       if (Defined.use_api == 'pwa') {
@@ -1287,6 +1330,7 @@
 
       addFilter();
       addSettings();
+      watchMenuSetting();
     }
 
     if (window.appready) init();
