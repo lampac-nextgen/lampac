@@ -6,7 +6,9 @@ using Shared.Models.Module;
 using Shared.Models.Module.Interfaces;
 using Shared.Models.Events;
 using Shared.Services;
+using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Lift;
 
@@ -41,11 +43,22 @@ public class ModInit : IModuleLoaded, IModuleOnline, IModuleOnlineSpider
 
         updateConf();
         EventListener.UpdateInitFile += updateConf;
+        EventListener.ProxyApiCreateHttpRequest += OnStreamRequest;
     }
 
     public void Dispose()
     {
         EventListener.UpdateInitFile -= updateConf;
+        EventListener.ProxyApiCreateHttpRequest -= OnStreamRequest;
+    }
+
+    static Task OnStreamRequest(EventProxyApiCreateHttpRequest e)
+    {
+        if (string.Equals(e.plugin, "lift", StringComparison.OrdinalIgnoreCase)
+            && e.requestMessage.RequestUri is Uri uri && uri.AbsolutePath.EndsWith(".ts", StringComparison.OrdinalIgnoreCase))
+            e.requestMessage.RequestUri = DashProxy.SegmentUri(uri);
+
+        return Task.CompletedTask;
     }
 
     void updateConf()
