@@ -97,6 +97,26 @@ public static class DashProxy
             || uri.Host.EndsWith(".interkh.com", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Формат адреса сегмента из cdn.js Lift. По прямой ссылке CDN может вернуть заставку с HTTP 200.
+    internal static Uri SegmentUri(Uri uri)
+    {
+        if (!Allowed(uri) || uri.AbsolutePath.StartsWith("/x-en-x/", StringComparison.Ordinal))
+            return uri;
+
+        const string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        const string alphabet = "DlChEXitLONYRkFjAsnBbymWzSHMqKPgQZpvwerofJTVdIuUcxaG";
+        long hour = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1800) / 3600;
+        var path = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{hour}/{uri.PathAndQuery}")).ToCharArray();
+        for (int i = 0; i < path.Length; i++)
+        {
+            int index = letters.IndexOf(path[i]);
+            if (index >= 0)
+                path[i] = alphabet[index];
+        }
+
+        return new Uri(uri, "/x-en-x/" + new string(path));
+    }
+
     public static void AddHeaders(HttpRequestMessage request, ModuleConf init)
     {
         if (init?.headers_stream == null)
@@ -344,7 +364,7 @@ public class LiftDashController : Controller
 
         string target = baseUrl.TrimEnd('/') + "/" + (path ?? string.Empty) + Request.QueryString;
 
-        if (!DashProxy.Allowed(target))
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var segment) || !DashProxy.Allowed(segment))
         {
             Response.StatusCode = 404;
             return;
@@ -352,7 +372,7 @@ public class LiftDashController : Controller
 
         try
         {
-            using var response = await DashProxy.Send(target, ModInit.conf, Request.Headers.Range.ToString(), HttpContext.RequestAborted);
+            using var response = await DashProxy.Send(DashProxy.SegmentUri(segment).AbsoluteUri, ModInit.conf, Request.Headers.Range.ToString(), HttpContext.RequestAborted);
 
             if (response == null)
             {
