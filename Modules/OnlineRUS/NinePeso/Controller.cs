@@ -3,7 +3,6 @@ using Newtonsoft.Json.Linq;
 using Shared;
 using Shared.Attributes;
 using Shared.Models.Base;
-using Shared.Services.Utilities;
 using Shared.Models.Templates;
 using Shared.Services;
 using System;
@@ -19,243 +18,92 @@ public class NinePesoController : BaseOnlineController
 {
     public NinePesoController() : base(ModInit.conf) { }
 
-    HttpHydra _siteHttp;
-
-    // Site pages and the availability probe need a shorter HTTP budget
-    // than large API metadata responses. Use a request-local settings clone.
-    HttpHydra siteHttp
-    {
-        get
-        {
-            if (_siteHttp == null)
-            {
-                var settings = init.Clone();
-                settings.httptimeout = 8;
-                _siteHttp = new HttpHydra(settings, httpHeaders(settings),
-                    requestInfo, rch, proxy);
-            }
-
-            return _siteHttp;
-        }
-    }
-
     [HttpGet, Staticache(manually: true)]
     [Route("lite/ninepeso")]
     public async Task<ActionResult> Index(
         string imdb_id, long kinopoisk_id, string title, string original_title,
         int serial = 0, short s = -1, string t = null, bool rjson = false,
-        int year = 0, bool checksearch = false, int content_id = 0,
-        string site_page = null)
+        int year = 0, bool checksearch = false, int content_id = 0)
     {
+        if (await IsRequestBlocked(rch: true, rch_check: false))
+            return badInitMsg;
+
+        var catalog = CatalogStore.Get();
+        if (catalog == null)
+            return OnError("NinePeso: data/9peso.json unavailable");
+
+        var matches = catalog.Find(kinopoisk_id, imdb_id, title, original_title,
+            year, serial, content_id);
+        if (matches.Count == 0)
+            return OnError("NinePeso: not found in local catalog");
+
+        if (checksearch)
+            return Content("data-json=", "text/plain; charset=utf-8");
+
+        if (matches.Count > 1)
+            return ContentTpl(Similar(matches, rjson));
+
+        var match = matches[0];
+        var record = match.Record;
         if (await IsRequestBlocked(rch: true))
             return badInitMsg;
 
-        LiveRecord record = null;
-        JObject liveMetadata = null;
-
-        // Reuse metadata verified by live lookup for season/voice navigation.
-        if (content_id > 0 &&
-            hybridCache.TryGetValue(LiveRecordKey(serial, content_id),
-                out LiveLookupResult cachedLive) &&
-            cachedLive?.Record?.id == content_id && cachedLive.Metadata != null)
-        {
-            record = cachedLive.Record;
-            liveMetadata = cachedLive.Metadata;
-        }
-
-        if (checksearch)
-        {
-            // /lite/events waits at most 10 seconds for this probe.
-            // Loading the embed, full series metadata and all translations
-            // here caused available sources to appear grey in Lampa.
-            if (record != null)
-                return Content("data-json=", "text/plain; charset=utf-8");
-
-            // A title-only request cannot use the direct CDN ID probe.
-            // Do not mark a searchable title as unavailable before the
-            // full, year/metadata-validated lookup on source opening.
-            if (LiveSearch.HasTitleOnlyFallback(
-                imdb_id, kinopoisk_id, title, original_title))
-                return Content("data-json=", "text/plain; charset=utf-8");
-
-            try
+        string endpoint = match.Serial ? "tv-series" : "movies";
+    rhubFallback:
+        var cache = await InvokeCacheResult<JObject>(
+            $"ninepeso:metadata:{init.apihost}:{endpoint}:{record.id}", 10, async result =>
             {
-                bool found = await LiveSearch.HasPlayer(
-                    init.host, imdb_id, kinopoisk_id, siteHttp);
-                if (found)
-                    return Content("data-json=", "text/plain; charset=utf-8");
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "NinePeso quick availability check failed");
-            }
-
-            return OnError("NinePeso: player not found");
-        }
-
-        List<LiveSearchCandidate> suggestions = null;
-        if (record == null && !string.IsNullOrEmpty(site_page))
-        {
-            try
-            {
-                // This site page was explicitly chosen from SimilarTpl.
-                var selected = await LiveSearch.FindSelectedPage(
-                    init.host, init.apihost, siteHttp, httpHydra,
-                    site_page, serial < 0 ? (bool?)null : serial > 0);
-
-                if (selected?.Record == null)
-                    return OnError("NinePeso: выбранный результат не подтверждён");
-
-                serial = selected.Serial ? 1 : 0;
-                RememberLive(selected, serial);
-                record = selected.Record;
-                liveMetadata = selected.Metadata;
-                title = !string.IsNullOrWhiteSpace(record.ru_title)
-                    ? record.ru_title : record.orig_title;
-                original_title = record.orig_title;
-                imdb_id = record.imdb_id;
-                long.TryParse(record.kinopoisk_id, out kinopoisk_id);
-                int.TryParse(LiveRecord.ReleaseYear(record.released), out year);
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "NinePeso selected live candidate failed");
-                return OnError("NinePeso: не удалось открыть выбранный вариант");
-            }
-        }
-
-        if (record == null)
-        {
-            if (serial < 0)
-                return OnError("NinePeso: missing live result page");
-
-            // Search happens only on an actual source opening, never while
-            // /online.js is being generated. Cache the resolved internal ID.
-            string key = $"ninepeso:live:{init.host}:{init.apihost}:{serial}:{kinopoisk_id}:{imdb_id}:{title}:{original_title}:{year}";
-
-            var live = await InvokeCacheResult<LiveLookupResult>(
-                key, serial > 0 ? 15 : 10, async e =>
-            {
-                try
-                {
-                    var found = await LiveSearch.Find(
-                        init.host, init.apihost, siteHttp, httpHydra,
-                        imdb_id, kinopoisk_id, title, original_title,
-                        year, serial > 0);
-
-                    return found != null ? e.Success(found) :
-                        e.Fail("NinePeso: не удалось подтвердить плеер для этого произведения");
-                }
-                catch (LiveMetadataException ex)
-                {
-                    Serilog.Log.Warning(ex, "NinePeso player found, but metadata unavailable");
-                    return e.Fail("NinePeso: плеер 9 найден, но API не вернул данные");
-                }
-                catch (Exception ex)
-                {
-                    Serilog.Log.Warning(ex, "NinePeso live lookup failed");
-                    return e.Fail("NinePeso: ошибка поиска по сайту");
-                }
+                var data = await httpHydra.Get<JObject>(
+                    $"{init.apihost.TrimEnd('/')}/api/{endpoint}/{record.id}/");
+                return data?.Value<int?>("id") == record.id
+                    ? result.Success(data)
+                    : result.Fail("NinePeso: metadata unavailable");
             }, memory: true);
+        if (IsRhubFallback(cache))
+            goto rhubFallback;
+        if (!cache.IsSuccess)
+            return OnError(cache.ErrorMsg);
 
-            if (!live.IsSuccess)
-                return OnError(live.ErrorMsg);
+        title = record.ru_title ?? record.orig_title ?? title;
+        original_title = record.orig_title ?? original_title;
+        if (match.Serial)
+            return ContentTpl(BuildSeries(cache.Value, record, title, original_title,
+                s, t, rjson));
 
-            record = live.Value?.Record;
-            liveMetadata = live.Value?.Metadata;
-            suggestions = live.Value?.Candidates;
-            if (record != null && liveMetadata != null)
-                RememberLive(live.Value, serial);
-        }
-
-        if (record == null || liveMetadata == null)
-        {
-            var similar = BuildSimilar(host, serial, suggestions);
-            return !similar.IsEmpty ? ContentTpl(similar)
-                : OnError("NinePeso: title not found by live search");
-        }
-
-        if (serial > 0)
-            return ContentTpl(BuildSeries(liveMetadata, record, title, original_title,
-                imdb_id, kinopoisk_id, s, t, rjson, year, site_page));
-
-        return ContentTpl(BuildMovie(liveMetadata, record, title, original_title));
+        return ContentTpl(BuildMovie(cache.Value, record, title, original_title));
     }
 
     [HttpGet, Staticache(manually: true)]
     [Route("lite/ninepeso-spider")]
     public async Task<ActionResult> Spider(string title, bool rjson = false)
     {
-        if (await IsRequestBlocked(rch: true))
+        if (await IsRequestBlocked(rch: true, rch_check: false))
             return badInitMsg;
-
-        if (!init.spider ||
-            string.IsNullOrWhiteSpace(title) || title.Length > 150 ||
-            string.IsNullOrEmpty(SearchNameTo.Convert(title)))
-            return OnError();
-
-        string key = $"ninepeso:spider:{init.host}:{SearchNameTo.Convert(title)}";
-        var cache = await InvokeCacheResult<List<LiveSearchCandidate>>(
-            key, 5, async e =>
-        {
-            try
-            {
-                var results = await LiveSearch.FindSpider(
-                    init.host, siteHttp, rch?.enable == true, title);
-                return results.Count > 0 ? e.Success(results) : e.Fail("NinePeso: no live results");
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "NinePeso live Spider lookup failed");
-                return e.Fail("NinePeso: live Spider search failed");
-            }
-        }, memory: true);
-
-        return ContentTpl(cache, () => BuildSimilar(host, -1, cache.Value));
+        var catalog = CatalogStore.Get();
+        if (catalog == null)
+            return OnError("NinePeso: data/9peso.json unavailable");
+        var tpl = Similar(catalog.Search(title), rjson);
+        return tpl.IsEmpty ? OnError("NinePeso: not found in local catalog") : ContentTpl(tpl);
     }
 
-    private static string LiveRecordKey(int serial, int id)
-        => $"ninepeso:live-record:{(serial > 0 ? 1 : 0)}:{id}";
-
-    private void RememberLive(LiveLookupResult live, int serial)
+    private SimilarTpl Similar(IEnumerable<CatalogEntry> entries, bool rjson)
     {
-        if (live?.Record?.id is not > 0 || live.Metadata == null)
-            return;
-
-        // One bounded in-memory entry references the already-loaded JObject.
-        // Avoid serializing the enormous TV metadata to disk a second time.
-        hybridCache.Set(LiveRecordKey(serial, live.Record.id), live,
-            cacheTime(serial > 0 ? 15 : 10), inmemory: true);
-    }
-
-    private static SimilarTpl BuildSimilar(
-        string baseHost, int serial,
-        List<LiveSearchCandidate> candidates)
-    {
-        var similar = new SimilarTpl(candidates?.Count ?? 0);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        int type = serial < 0 ? -1 : serial > 0 ? 1 : 0;
-
-        if (candidates != null)
+        var tpl = new SimilarTpl(100);
+        foreach (var entry in entries.Take(100))
         {
-            foreach (var candidate in candidates)
-            {
-                if (string.IsNullOrWhiteSpace(candidate.Title) ||
-                    !seen.Add(candidate.PagePath))
-                    continue;
-
-                string link = $"{baseHost}/lite/ninepeso?site_page=" +
-                    $"{HttpUtility.UrlEncode(candidate.PagePath)}&serial={type}";
-                similar.Append(candidate.Title, candidate.Year, string.Empty, link,
-                    PosterApi.Size(candidate.Poster));
-            }
+            var record = entry.Record;
+            long.TryParse(record.kinopoisk_id, out var kp);
+            tpl.Append(record.ru_title ?? record.orig_title,
+                CatalogRecord.ReleaseYear(record.released),
+                entry.Serial ? "Сериал" : "Фильм",
+                $"{host}/lite/ninepeso?content_id={record.id}&serial={(entry.Serial ? 1 : 0)}&rjson={rjson}",
+                PosterApi.Find(kp, record.imdb_id));
         }
-
-        return similar;
+        return tpl;
     }
 
     private ITplResult BuildMovie(
-        JObject movie, LiveRecord record, string title, string originalTitle)
+        JObject movie, CatalogRecord record, string title, string originalTitle)
     {
         // Use the same MovieTpl as CDNvideohub, HDVB and FlixCDN.
         // Lampa's HTML parser replaces the voice with the movie title if the
@@ -331,22 +179,14 @@ public class NinePesoController : BaseOnlineController
     }
 
     private ITplResult BuildSeries(
-        JObject data, LiveRecord record,
-        string title, string originalTitle, string imdbId,
-        long kinopoiskId, short season, string translation, bool rjson,
-        int year, string sitePage)
+        JObject data, CatalogRecord record,
+        string title, string originalTitle, short season, string translation, bool rjson)
     {
         if (data?["seasons"] is not JArray seasons)
             return default;
 
         string fullTitle = title ?? record.ru_title ?? originalTitle;
-        string query =
-            $"serial=1&rjson={rjson}&year={year}&content_id={record.id}&kinopoisk_id={kinopoiskId}" +
-            $"&imdb_id={HttpUtility.UrlEncode(imdbId)}" +
-            $"&title={HttpUtility.UrlEncode(fullTitle)}" +
-            $"&original_title={HttpUtility.UrlEncode(originalTitle)}" +
-            (string.IsNullOrEmpty(sitePage)
-                ? "" : $"&site_page={HttpUtility.UrlEncode(sitePage)}");
+        string query = $"serial=1&rjson={rjson}&content_id={record.id}";
 
         if (season < 0)
         {

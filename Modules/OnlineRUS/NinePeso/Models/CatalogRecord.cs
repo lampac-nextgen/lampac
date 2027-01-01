@@ -1,6 +1,6 @@
 namespace NinePeso;
 
-public sealed class LiveRecord
+public sealed class CatalogRecord
 {
     public int id { get; set; }
     public string imdb_id { get; set; }
