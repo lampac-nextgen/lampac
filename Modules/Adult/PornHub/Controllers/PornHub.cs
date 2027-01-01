@@ -6,6 +6,7 @@ using Shared.Models.SISI.OnResult;
 using Shared.Services;
 using Shared.Services.Hybrid;
 using System;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -130,18 +131,29 @@ public class PornHubController : BaseSisiController
             return badInitMsg;
 
     rhubFallback:
-        var cache = await InvokeCacheResult(ipkey($"phub:vidosik:{vkey}"), 20, jsonContext.StreamItem, async e =>
+        bool preferMp4 = init.streamproxy || init.useproxystream;
+        var cache = await InvokeCacheResult(ipkey($"phub:tracks:{preferMp4}:{vkey}"), 2, jsonContext.StreamItem, async e =>
         {
             string url = PornHubTo.StreamLinksUri(init.host, vkey);
             if (url == null)
                 return e.Fail("vkey");
 
             StreamItem stream_links = null;
+            string mp4Metadata = null;
 
             await httpHydra.GetSpan(url, span =>
             {
-                stream_links = PornHubTo.StreamLinks(span, "phub/vidosik", "phub");
+                stream_links = PornHubTo.StreamLinks(span, "phub/vidosik", "phub", out mp4Metadata);
             });
+
+            if (mp4Metadata != null && (preferMp4 || stream_links.qualitys.Count == 0))
+            {
+                await httpHydra.GetSpan(mp4Metadata, span =>
+                {
+                    var tracks = PornHubTo.Mp4Tracks(span);
+                    if (tracks.Count > 0) stream_links.qualitys = tracks;
+                });
+            }
 
             if (stream_links?.qualitys == null || stream_links.qualitys.Count == 0)
                 return e.Fail("stream_links", refresh_proxy: true);
@@ -155,6 +167,13 @@ public class PornHubController : BaseSisiController
         if (related)
             return PlaylistResult(cache.Value?.recomends, cache.ISingleCache, null, total_pages: 1);
 
+        // Stream requests can require the watch page as their Referer.
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (init.headers_stream != null)
+            foreach (var header in init.headers_stream) headers[header.Key] = header.Value;
+        headers.TryAdd("User-Agent", "Mozilla/5.0");
+        headers["Referer"] = PornHubTo.StreamLinksUri(init.host, vkey);
+        init.headers_stream = headers;
         return OnResult(cache);
     }
 }

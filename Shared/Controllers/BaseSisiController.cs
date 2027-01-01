@@ -106,6 +106,8 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
 
     public T init { get; private set; }
 
+    private string routeCacheKey;
+
     BaseSettings baseconf { get; set; }
 
     public Func<JObject, T, T, T> loadKitInitialization { get; set; }
@@ -128,6 +130,7 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
         baseconf = init;
         this.init = (T)init.Clone();
         this.init.IsCloneable = true;
+        routeCacheKey = EventListener.SisiRoute?.Invoke(this.init);
     }
 
 
@@ -415,7 +418,7 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
                     writer.WriteString("name"u8, pl.name);
 
                 if (pl.picture != null)
-                    writer.WriteString("picture"u8, HostImgProxy(init, pl.picture, 0, headers_image));
+                    writer.WriteString("picture"u8, PictureUrl(pl.picture, 0, headers_image));
 
                 if (pl.preview != null)
                 {
@@ -545,7 +548,8 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
         }
 
         Response.ContentType = "application/json; charset=utf-8";
-        Response.Headers.CacheControl = "no-cache";
+        if (Response.GetTypedHeaders().CacheControl?.NoStore != true)
+            Response.Headers.CacheControl = "no-cache";
 
         using (var writer = new Utf8JsonWriter(
              BodyWriter,
@@ -611,7 +615,7 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
                         writer.WriteString("video"u8, pl.video.StartsWith("http") ? pl.video : $"{host}/{pl.video}");
 
                     if (pl.picture != null)
-                        writer.WriteString("picture"u8, HostImgProxy(init, pl.picture, 110, headers_image));
+                        writer.WriteString("picture"u8, PictureUrl(pl.picture, 110, headers_image));
 
                     writer.WriteBoolean("json"u8, pl.json);
 
@@ -678,6 +682,29 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
         => cacheTimeBase(multiaccess, init: baseconf);
     #endregion
 
+    string coverRoute;
+
+    string PictureUrl(string picture, int height, IReadOnlyList<HeadersModel> headers)
+    {
+        var options = CoreInit.conf.sisi;
+        if (!init.useproxy || !CoreInit.conf.serverproxy.image.enable ||
+            init.imgcorshost != null || options.bypass_host != null || options.rsize_host != null ||
+            options.proxyimg_disable?.Contains(init.plugin) == true ||
+            !SisiCoverProxy.Allows(init.plugin, picture) || proxy == null)
+            return HostImgProxy(init, picture, height, headers);
+
+        // Only the catalogue's resolved outbound route may fetch this provider's covers.
+        coverRoute ??= SisiCoverProxy.Register(init.plugin, proxy, headers);
+        string path = "/proxyimg/";
+        if (options.rsize && options.rsize_disable?.Contains(init.plugin) != true)
+        {
+            height = height > 0 ? height : options.heightPicture;
+            if (height > 0 || options.widthPicture > 0)
+                path = $"/proxyimg:{options.widthPicture}:{height}/";
+        }
+        return ProxyLink.Encrypt(picture, requestInfo.IP, plugin: coverRoute, IsProxyImg: true, prefix: [host, path]);
+    }
+
     #region HostStreamProxy
     public string HostStreamProxy(string uri, IReadOnlyList<HeadersModel> headers = null, bool force_streamproxy = false, bool forceMd5 = false, object userdata = null)
         => HostStreamProxy(init, uri, headers, proxy, force_streamproxy, rch, forceMd5, userdata);
@@ -685,10 +712,10 @@ public class BaseSisiController<T> : BaseController where T : BaseSettings, IClo
 
     #region InvokeCacheResult
     public ValueTask<CacheResult<Tresut>> InvokeCacheResult<Tresut>(string key, int cacheTime, JsonTypeInfo<Tresut> jsonType, Func<CacheResult<Tresut>, Task<CacheResult<Tresut>>> onget, bool? memory = null, bool textJson = false)
-        => InvokeBaseCacheResult(key, this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
+        => InvokeBaseCacheResult(routeCacheKey == null ? key : $"{key}:route:{routeCacheKey}", this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
 
     public ValueTask<CacheResult<Tresut>> InvokeCacheResult<Tresut>(string key, int cacheTime, Func<CacheResult<Tresut>, Task<CacheResult<Tresut>>> onget, bool? memory = null, JsonTypeInfo<Tresut> jsonType = null, bool textJson = false)
-        => InvokeBaseCacheResult(key, this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
+        => InvokeBaseCacheResult(routeCacheKey == null ? key : $"{key}:route:{routeCacheKey}", this.cacheTime(cacheTime), rch, proxyManager, onget, memory, jsonType, textJson);
     #endregion
 
     #region JSRuntime

@@ -17,8 +17,12 @@ public partial class SisiContext
 
         Factory = applicationServices.GetService<IDbContextFactory<SisiContext>>();
 
+        bool fresh = !File.Exists("database/Sisi.sql");
         using (var sqlDb = new SisiContext())
+        {
             sqlDb.Database.EnsureCreated();
+            SisiRoutes.Initialize(_connection, fresh);
+        }
     }
 
     async public Task<int> SaveChangesLocks()

@@ -39,6 +39,7 @@ public class ModInit : IModuleLoaded, IModuleSisi
             displayindex = 21,
             rch_access = "apk,cors",
             stream_access = "apk,cors",
+            headers_image = HeadersModel.Init(("referer", "{host}/")).ToDictionary(),
             rchstreamproxy = "web"
         });
     }

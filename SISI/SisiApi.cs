@@ -15,6 +15,9 @@ namespace SISI;
 
 public class SisiApiController : BaseController
 {
+    // Settings clients distinguish an explicitly unavailable feature from an older server.
+    static readonly System.Text.Json.JsonSerializerOptions preferencesJson = new(System.Text.Json.JsonSerializerDefaults.Web);
+
     #region sisi.js
     [HttpGet, AllowAnonymous]
     [Staticache(20, always: true, setHeadersNoCache: true)]
@@ -115,8 +118,49 @@ public class SisiApiController : BaseController
 
     [HttpGet]
     [Route("sisi")]
-    async public Task<ActionResult> Index(string rchtype, string account_email, string uid, string token, bool spder)
+    [Route("sisi/preferences")]
+    public Task<ActionResult> Index(string rchtype, string account_email, string uid, string token, bool spder)
+        => RenderMenu(rchtype, account_email, uid, token, spder, null, false);
+
+    [HttpGet, Shared.Attributes.Authorization(accessDeniedMessage: "Administrator login required.")]
+    [Route("sisi/preferences/admin")]
+    public Task<ActionResult> AdminPreferences(string rchtype, string account_email, string uid, string token)
+        => CanEditPreferences()
+            ? RenderMenu(rchtype, account_email, uid, token, false, null, true)
+            : Task.FromResult<ActionResult>(StatusCode(403));
+
+    [HttpPost, Shared.Attributes.Authorization(accessDeniedMessage: "Administrator login required.")]
+    [Route("sisi/preferences")]
+    [RequestSizeLimit(4096), Consumes("application/json")]
+    public async Task<ActionResult> ChangePreferences(string rchtype, string account_email, string uid, string token)
     {
+        if (!CanEditPreferences()) return StatusCode(403);
+        if (!SisiRoutes.Writable) return StatusCode(503, new { error = "Настройки сервера доступны только для чтения." });
+        try
+        {
+            using var body = new StreamReader(Request.Body);
+            var change = Newtonsoft.Json.JsonConvert.DeserializeObject<SisiRoutes.Change>(await body.ReadToEndAsync(),
+                new Newtonsoft.Json.JsonSerializerSettings { MissingMemberHandling = Newtonsoft.Json.MissingMemberHandling.Error, MaxDepth = 3 });
+            if (change == null) return BadRequest();
+            return await RenderMenu(rchtype, account_email, uid, token, false, change, true);
+        }
+        catch (Newtonsoft.Json.JsonException) { return BadRequest(new { error = "Invalid settings." }); }
+        catch (FormatException error) { return BadRequest(new { error = error.Message }); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { return StatusCode(503, new { error = "Не удалось записать настройки сервера." }); }
+    }
+
+    bool CanEditPreferences()
+    {
+        if (string.IsNullOrEmpty(CoreInit.rootPasswd) ||
+            !Request.Cookies.TryGetValue("accspasswd", out var passwd) || passwd != CoreInit.rootPasswd)
+            return false;
+        var origin = Request.Headers.Origin.ToString();
+        return string.IsNullOrEmpty(origin) || string.Equals(origin, $"{Request.Scheme}://{Request.Host}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    async Task<ActionResult> RenderMenu(string rchtype, string account_email, string uid, string token, bool spder, SisiRoutes.Change change, bool admin)
+    {
+        var state = SisiRoutes.Current;
         var appConf = ModInit.conf;
         JObject kitconf = loadKitConf();
 
@@ -124,6 +168,8 @@ public class SisiApiController : BaseController
         if (kitconf != null && kitconf.Value<bool?>("lgbt") == false)
             lgbt = false;
 
+        bool preferences = admin || Request.Path == "/sisi/preferences";
+        var sites = preferences ? new Dictionary<string, (string Title, BaseSettings Settings)>() : null;
         var channels = new List<ChannelItem>(50)
         {
             new("Закладки", $"{host}/sisi/bookmarks", 0)
@@ -135,6 +181,11 @@ public class SisiApiController : BaseController
         #region send
         void send(string name, BaseSettings _init, string plugin = null, int displayindex = -1, BaseSettings myinit = null)
         {
+            if (preferences)
+            {
+                _init = (BaseSettings)((ICloneable)_init).Clone();
+                SisiRoutes.Apply(state, _init);
+            }
             var init = myinit != null ? _init : loadKit(_init, kitconf);
             bool enable = init.enable && !init.rip;
             if (!enable)
@@ -201,6 +252,10 @@ public class SisiApiController : BaseController
             }
 
             channels.Add(new ChannelItem(init.displayname ?? name, url, displayindex));
+            // Third-party overrides, external channels and Kit adjustments keep their own routes.
+            if (preferences && init is SisiSettings && !string.IsNullOrEmpty(init.plugin) &&
+                plugin != null && Regex.IsMatch(plugin, "^[a-zA-Z0-9_-]{1,48}$") && url == $"{host}/{plugin}")
+                sites[plugin] = (init.displayname ?? name, init);
         }
         #endregion
 
@@ -262,6 +317,51 @@ public class SisiApiController : BaseController
             }
         }
         #endregion
+
+        if (preferences)
+        {
+            Response.Headers.CacheControl = "private, no-store";
+            // SisiChannels handlers can remove entries from the menu after module enumeration.
+            var visible = channels.Select(c => c.playlist_url).ToHashSet(StringComparer.Ordinal);
+            foreach (var id in sites.Keys.Where(id => !visible.Contains($"{host}/{id}")).ToArray())
+                sites.Remove(id);
+            if (change != null)
+            {
+                BaseSettings target = null;
+                if (change.site != null && sites.TryGetValue(change.site, out var entry) && !entry.Settings.IsKitConf)
+                    target = entry.Settings;
+                await SisiRoutes.Update(change, target);
+                return await RenderMenu(rchtype, account_email, uid, token, spder, null, admin);
+            }
+            var rows = sites.Select(kv =>
+            {
+                var config = kv.Value.Settings;
+                string route = SisiRoutes.RouteId(state, config);
+                bool relay = CoreInit.conf.serverproxy.enable;
+                bool dual = relay && !config.streamproxy && !config.useproxystream && config.qualitys_proxy;
+                bool inherited = config.IsKitConf || (!SisiRoutes.FreshDefault(state, config) &&
+                    (!state.Sites.TryGetValue(config.plugin, out var chosen) || chosen.VideoMode == null));
+                return new { id = kv.Key, title = kv.Value.Title, route, inherited, editable = !config.IsKitConf,
+                    catalog_proxy = config.useproxy, video_proxy = relay && (config.streamproxy || config.useproxystream),
+                    video_mode = !relay ? "direct" : config.useproxystream ? "proxy" : config.streamproxy || (dual && !inherited) ? "server" : "direct",
+                    dual_video = dual };
+            }).ToArray();
+            if (Request.Query["catalog_health"] == "1")
+            {
+                string context = $"{requestInfo.Country}|{rchtype}|{state.Revision}|{requestInfo.user?.group}";
+                // Kit or restricted sessions can differ by account and device.
+                if (kitconf != null || requestInfo.user != null || CoreInit.conf.accsdb.enable)
+                    context += $"|{requestInfo.IP}|{requestInfo.user_uid}|{uid}|{token}|{account_email}|{requestInfo.AesGcmKey}";
+                string scope = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(context)));
+                return new JsonResult(CatalogHealth.Read(rows.Select(r => (r.id, r.catalog_proxy ? r.route : "server")), scope, Request.Query["exclude"]), preferencesJson);
+            }
+            var routes = state.Profiles.Select(kv => new { id = kv.Key, title = kv.Value.Title, custom = true,
+                selectable = true, protocol = new Uri(kv.Value.Proxy.list[0]).Scheme }).ToList();
+            if (rows.Any(r => r.route == "existing"))
+                routes.Add(new { id = "existing", title = "Текущий прокси сайта", custom = false, selectable = false, protocol = "" });
+            return new JsonResult(new { settings_api = 2, scope = "server", can_write = admin && SisiRoutes.Writable,
+                revision = state.Revision.ToString(), relay_enabled = CoreInit.conf.serverproxy.enable, capabilities = new[] { "video_modes", "proxy_profiles", "catalog_health" }, sites = rows, routes }, preferencesJson);
+        }
 
         return Json(new
         {

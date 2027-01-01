@@ -9,6 +9,8 @@ using Shared.Services.RxEnumerate;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Web;
 
@@ -527,25 +529,51 @@ public static class PornHubTo
         if (string.IsNullOrEmpty(vkey))
             return null;
 
-        return $"{host}/view_video.php?viewkey={vkey}";
+        return $"{host}/view_video.php?viewkey={System.Uri.EscapeDataString(vkey)}";
     }
 
     public static StreamItem StreamLinks(ReadOnlySpan<char> html, string video_uri, string list_uri)
+        => StreamLinks(html, video_uri, list_uri, out _);
+
+    public static StreamItem StreamLinks(ReadOnlySpan<char> html, string video_uri, string list_uri, out string mp4Metadata)
     {
+        mp4Metadata = null;
         if (html.IsEmpty)
             return null;
 
-        var qualitys = new Dictionary<string, string>(4);
-
-        foreach (string q in new string[] { "1080", "720", "480", "240" })
+        var qualitys = new Dictionary<string, string>();
+        using var definitions = MediaDefinitions(html);
+        if (definitions != null)
         {
-            string video = Rx.Match(html, $"\"videoUrl\":\"([^\"]+)\",\"quality\":\"{q}\"");
+            foreach (var track in definitions.RootElement.EnumerateArray())
+            {
+                if (!TryGetString(track, "format", out string format) ||
+                    !TryGetString(track, "videoUrl", out string link))
+                    continue;
 
-            if (!string.IsNullOrEmpty(video) || !video.Contains("validfrom"))
-                qualitys.TryAdd($"{q}p", video.Replace("\\", "").Replace("///", "//"));
+                if (format == "mp4" && IsMetadataUrl(track, link))
+                    mp4Metadata = link;
+                else if (format == "hls" || format == "mp4")
+                    AddTrack(track, qualitys, adaptive: format == "hls");
+            }
         }
 
         if (qualitys.Count == 0)
+        {
+            // Older pages, including the premium player, may only contain inline tracks.
+            foreach (string q in new[] { "1080", "720", "480", "240" })
+            {
+                string link = Rx.Match(html, $"\"videoUrl\":\"([^\"]+)\",\"quality\":\"{q}\"");
+                if (!string.IsNullOrWhiteSpace(link))
+                {
+                    link = link.Replace("\\/", "/");
+                    if (Shared.Services.Utilities.SafeHttpUrl.IsSafe(link))
+                        qualitys.TryAdd($"{q}p", link);
+                }
+            }
+        }
+
+        if (qualitys.Count == 0 && mp4Metadata == null)
             return null;
 
         return new StreamItem()
@@ -555,6 +583,75 @@ public static class PornHubTo
         };
     }
     #endregion
+
+    const int MaxMetadataLength = 131072;
+
+    static JsonDocument MediaDefinitions(ReadOnlySpan<char> html)
+    {
+        const string key = "\"mediaDefinitions\"";
+        int player = html.IndexOf("var flashvars_", StringComparison.Ordinal);
+        if (player >= 0)
+            html = html[player..];
+        int start = html.IndexOf(key, StringComparison.Ordinal);
+        if (start < 0)
+            return null;
+
+        var value = html[(start + key.Length)..].TrimStart();
+        if (!value.StartsWith(":"))
+            return null;
+        value = value[1..].TrimStart();
+        if (!value.StartsWith("["))
+            return null;
+
+        // Parse the JSON array without evaluating scripts or decoding the whole page.
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(value[..Math.Min(value.Length, MaxMetadataLength)].ToString()));
+        try { return JsonDocument.ParseValue(ref reader); }
+        catch (JsonException) { return null; }
+    }
+
+    static bool TryGetString(JsonElement item, string property, out string value)
+    {
+        value = null;
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(property, out var field) ||
+            field.ValueKind != JsonValueKind.String)
+            return false;
+        value = field.GetString();
+        return !string.IsNullOrEmpty(value);
+    }
+
+    static bool IsMetadataUrl(JsonElement track, string link)
+        => track.TryGetProperty("remote", out var remote) && remote.ValueKind == JsonValueKind.True &&
+           System.Uri.TryCreate(link, UriKind.Absolute, out var url) && url.Scheme == "https" &&
+           url.IsDefaultPort && url.UserInfo.Length == 0 && url.Host.EndsWith(".pornhub.com", StringComparison.OrdinalIgnoreCase) &&
+           url.AbsolutePath == "/video/get_media";
+
+    static void AddTrack(JsonElement track, Dictionary<string, string> tracks, bool adaptive = false)
+    {
+        if (!TryGetString(track, "videoUrl", out string link) || !track.TryGetProperty("quality", out var height) ||
+            !Shared.Services.Utilities.SafeHttpUrl.IsSafe(link))
+            return;
+
+        if (int.TryParse(height.ToString(), out int resolution) && resolution > 0)
+            tracks.TryAdd($"{resolution}p", link);
+        else if (adaptive && (height.ValueKind == JsonValueKind.Array || height.ToString() == "auto"))
+            tracks.TryAdd("auto", link);
+    }
+
+    public static Dictionary<string, string> Mp4Tracks(ReadOnlySpan<char> json)
+    {
+        var tracks = new Dictionary<string, string>();
+        if (json.IsEmpty || json.Length > MaxMetadataLength)
+            return tracks;
+        try
+        {
+            using var document = JsonDocument.Parse(json.ToString());
+            if (document.RootElement.ValueKind == JsonValueKind.Array)
+                foreach (var track in document.RootElement.EnumerateArray())
+                    AddTrack(track, tracks);
+        }
+        catch (JsonException) { }
+        return tracks;
+    }
 
     #region Pages
     public static int Pages(ReadOnlySpan<char> html)
