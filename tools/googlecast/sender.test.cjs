@@ -47,8 +47,8 @@ function harness({ secure = true, sdk = true, language } = {}) {
         }, pause() { video.pause(); } };
     const panel = { length: 1, toggleClass() {}, find(selector) {
         if (selector === 'google-cast-launcher') return {length: launchers.length};
-        assert.equal(selector, '.player-panel__right');
-        return {prepend(button) { launchers.push(button); }};
+        assert.equal(selector, '.player-panel__right .player-panel__settings, .player-panel__right .player-panel__mobile-more');
+        return {before(button) { launchers.push(button); }};
     }};
     const contextEvents = bus();
     const context = { setOptions(options) { calls.push(options); }, getCurrentSession: () => activeSession,
@@ -114,6 +114,10 @@ function harness({ secure = true, sdk = true, language } = {}) {
 test('official launcher enters real player panel and SDK options use origin autojoin', () => {
     const h = harness();
     assert.equal(h.launchers[0].tag, 'google-cast-launcher');
+    assert.match(h.launchers[0].className, /\bbutton\b/);
+    assert.doesNotMatch(h.launchers[0].style.cssText, /width|height|margin|padding/);
+    h.open();
+    assert.equal(h.launchers.length, 1);
     assert.equal(h.calls[0].autoJoinPolicy, 'origin');
     assert.equal(h.calls[0].receiverApplicationId, 'CC1AD845');
 });

@@ -390,10 +390,11 @@
         var panel = Lampa.PlayerPanel.render();
         if (!panel || !panel.length || panel.find('google-cast-launcher').length) return;
         var button = window.document.createElement('google-cast-launcher');
-        button.className = 'player-panel__item selector homelab-google-cast';
+        button.className = 'button selector homelab-google-cast';
         button.title = 'Google Cast'; button.setAttribute('aria-label', 'Google Cast');
-        button.style.cssText = 'display:block;width:2.2em;height:2.2em;margin:0 .5em;--connected-color:#fff;--disconnected-color:#fff;';
-        panel.find('.player-panel__right').prepend(button);
+        button.style.cssText = '--connected-color:currentColor;--disconnected-color:currentColor;';
+        // Lampa switches between two control groups with CSS. jQuery clones the launcher for each target.
+        panel.find('.player-panel__right .player-panel__settings, .player-panel__right .player-panel__mobile-more').before(button);
     }
     function initializeSDK() {
         if (sdkReady || !window.cast || !window.cast.framework) return;
