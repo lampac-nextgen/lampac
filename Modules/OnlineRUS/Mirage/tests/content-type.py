@@ -19,6 +19,7 @@ using Microsoft.Extensions.DependencyInjection;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -78,6 +79,44 @@ await Check("blocked request", async () =>
     var result = await controller.Trans("init.mp4");
     Require(result is StatusCodeResult { StatusCode: 403 }, "blocked request reached media response");
 });
+CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+foreach (var (segment, start, end) in new[]
+{
+    (16, 60d, 64d), (25, 96d, 100d), (1084, 4332d, 4336d)
+})
+{
+    await Check("seek " + segment, async () =>
+    {
+        var playlist = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n" + string.Concat(
+            Enumerable.Range(1, segment).Select(i => $"#EXTINF:4.000,\nseg-{i}-v1.m4s\n"));
+        await Seek(playlist, $"seg-{segment}-v1.m4s", start, end);
+    });
+}
+await Check("fractional durations, non-one numbering and exact variant", async () =>
+{
+    await Seek("#EXTM3U\n#EXTINF:6.125,\nseg-40.ts\n#EXTINF:3.5,\n#EXT-X-DISCONTINUITY\nseg-41.ts\n" +
+               "#EXTINF:0.25,\nseg-42-other.ts\n#EXTINF:0.125,\nseg-42.ts\n", "seg-42.ts", 9.875, 10);
+});
+async Task Seek(string playlist, string name, double start, double end)
+{
+    File.WriteAllText("cache/mirage/index.m3u8", playlist);
+    var (controller, _, _) = Controller("GET");
+    controller.OnSeek = seconds =>
+    {
+        Require(seconds >= start && seconds < end, "seek outside requested segment: " + seconds);
+        File.WriteAllBytes("cache/mirage/" + name, payload);
+    };
+    var response = await controller.Trans(name).WaitAsync(TimeSpan.FromSeconds(2));
+    Require(response is FileStreamResult, "missing segment after seek");
+    ((FileStreamResult)response).FileStream.Dispose();
+}
+await Check("missing file after timeout", async () =>
+{
+    var (controller, _, _) = Controller("GET");
+    var result = await controller.Trans("missing.mp4");
+    Require(result is NotFoundResult, "expected 404");
+});
+
 Console.WriteLine($"Mirage Trans self-check: {checks - failed}/{checks} passed");
 return failed == 0 ? 0 : 1;
 
@@ -107,6 +146,7 @@ class ProbeController : Controller
     public bool Blocked;
     (DateTime lastreq, int lastseek) curenthsl;
     Browser page = new();
+    public Action<double> OnSeek { set => page.Seek = value; }
     ActionResult badInitMsg => StatusCode(403);
     Task<bool> IsRequestBlocked(bool rch) => Task.FromResult(Blocked);
 
@@ -114,7 +154,16 @@ class ProbeController : Controller
 
     class Browser
     {
-        public Task EvaluateAsync(string script) => throw new InvalidOperationException("Unexpected browser access");
+        public bool IsClosed => false;
+        public Action<double>? Seek;
+        public Task EvaluateAsync(string script, object? arg = null)
+        {
+            if (Seek == null || !script.Contains("seek"))
+                throw new InvalidOperationException("Unexpected browser access");
+            var value = arg ?? Regex.Match(script, @"value:\s*([0-9.]+)").Groups[1].Value;
+            Seek(Convert.ToDouble(value, CultureInfo.InvariantCulture));
+            return Task.CompletedTask;
+        }
     }
 }
 '''
