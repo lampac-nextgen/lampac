@@ -253,7 +253,7 @@ public class PlaywrightBase
 
                         try
                         {
-                            var response = await page.WaitForResponseAsync(route.Request.Url);
+                            var response = await route.Request.ResponseAsync().WaitAsync(TimeSpan.FromSeconds(30));
                             if (response != null)
                             {
                                 var content = await response.BodyAsync();
