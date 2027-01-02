@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Shared;
 using Shared.Models.Base;
+using Shared.Services;
 using System;
 using System.IO;
 using System.Net;
@@ -22,12 +23,38 @@ public static class DashProxy
 {
     public const string Prefix = "/lift-dash/";
 
-    static readonly HttpClient client = CreateClient();
+    static readonly HttpClient directClient = CreateClient(null);
+    static readonly object proxyLock = new();
+    static (string ip, string username, string password) proxyKey;
+    static HttpClient proxyClient;
 
-    static HttpClient CreateClient()
+    static HttpClient StreamClient(ModuleConf init)
+    {
+        if (init?.useproxystream != true)
+            return directClient;
+
+        var (proxy, key) = new ProxyManager(init).BaseGet();
+        if (proxy?.Address == null)
+            return null;
+
+        lock (proxyLock)
+        {
+            if (proxyClient == null || proxyKey != key)
+            {
+                // Keep one pool. Let in-flight requests finish on the previous route.
+                proxyClient = CreateClient(proxy);
+                proxyKey = key;
+            }
+
+            return proxyClient;
+        }
+    }
+
+    static HttpClient CreateClient(WebProxy proxy)
     {
         var handler = new SocketsHttpHandler
         {
+            Proxy = proxy,
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(15),
@@ -109,6 +136,10 @@ public static class DashProxy
     /// </summary>
     public static async Task<HttpResponseMessage> Send(string url, ModuleConf init, string range, CancellationToken ct)
     {
+        var client = StreamClient(init);
+        if (client == null)
+            return null;
+
         for (int hop = 0; hop < 5 && Allowed(url); hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
