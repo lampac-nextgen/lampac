@@ -172,6 +172,8 @@ public class AniMediaController : BaseOnlineController
             await httpHydra.GetSpan(vod, embed =>
             {
                 hls = Rx.Match(embed, "file:([\t ]+)?\"([^\"]+)\"", 2);
+                if (string.IsNullOrEmpty(hls) && embed.Contains("vodUrl", StringComparison.Ordinal))
+                    hls = Rx.Match(embed, """\}\)\(\s*"(https?:[^"\s]+\.m3u8(?:\?[^"\s]*)?)"\s*\)""")?.Replace(@"\/", "/");
             });
 
             if (string.IsNullOrEmpty(hls))
