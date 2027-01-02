@@ -13,6 +13,7 @@ using Shared.Services.RxEnumerate;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -26,7 +27,7 @@ public class MirageController : BaseOnlineController<ModuleConf>
 {
     static IPage page;
     static Timer timer;
-    static (string hls, long id_file, string token_movie, int lastseek, DateTime lastreq) curenthsl = new();
+    static (string hls, long id_file, string token_movie, DateTime lastreq) curenthsl = new();
     static object locker = new();
 
     static MirageController()
@@ -393,7 +394,7 @@ public class MirageController : BaseOnlineController<ModuleConf>
             if (hls == null)
                 return OnError();
 
-            curenthsl = (hls, id_file, token_movie, 0, DateTime.Now);
+            curenthsl = (hls, id_file, token_movie, DateTime.Now);
         }
 
         if (play)
@@ -437,33 +438,22 @@ public class MirageController : BaseOnlineController<ModuleConf>
 
         var timeout = TimeSpan.FromSeconds(20);
         var sw = Stopwatch.StartNew();
-
-        while (!System.IO.File.Exists(path) && sw.Elapsed < timeout)
+        var player = page;
+        bool requested = false;
+        while (!System.IO.File.Exists(path))
         {
-            if (indexSeg > 0)
-            {
-                int seek = (indexSeg * 6) - 10;
-                if (seek > 90 && curenthsl.lastseek != seek)
-                {
-                    curenthsl.lastseek = seek;
+            if (sw.Elapsed >= timeout || player == null || player != page || player.IsClosed)
+                return NotFound();
 
-                    await page.EvaluateAsync(@"() => 
-                            document.getElementById('player').contentWindow.postMessage(
-                              JSON.stringify({
-                                api: ""seek"",
-                                value: " + seek + @"
-                              }),
-                              ""*""
-                            );
-                        ");
-                }
-
-                await Task.Delay(4_000);
-            }
-            else
+            if (!requested && indexSeg > 0 && SegmentTime(fileName) is double seconds)
             {
-                await Task.Delay(1_000);
+                requested = true;
+                await player.EvaluateAsync(@"seconds =>
+                    document.getElementById('player').contentWindow.postMessage(
+                        JSON.stringify({ api: 'seek', value: seconds }), '*')", seconds);
             }
+
+            await Task.Delay(250, HttpContext.RequestAborted);
         }
 
         string type = fileName.Contains(".m3u")
@@ -475,7 +465,50 @@ public class MirageController : BaseOnlineController<ModuleConf>
                 _ => "video/MP2T"
             };
 
-        return File(System.IO.File.OpenRead(path), type);
+        try
+        {
+            return File(System.IO.File.OpenRead(path), type);
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound();
+        }
+    }
+
+    // The paused browser needs a position inside the requested segment, not a sequence number.
+    static double? SegmentTime(string fileName)
+    {
+        foreach (string playlist in Directory.EnumerateFiles("cache/mirage", "*.m3u8"))
+        {
+            double start = 0, duration = 0;
+            try
+            {
+                foreach (string line in System.IO.File.ReadLines(playlist))
+                {
+                    if (line.StartsWith("#EXTINF:", StringComparison.Ordinal))
+                    {
+                        if (!double.TryParse(line.Split(',')[0].AsSpan(8), NumberStyles.AllowDecimalPoint,
+                            CultureInfo.InvariantCulture, out duration) || !double.IsFinite(duration) || duration <= 0)
+                            break;
+                    }
+                    else if (line.Length > 0 && line[0] != '#')
+                    {
+                        if (duration == 0)
+                            break;
+                        if (Path.GetFileName(line.Split('?', '#')[0]) == fileName)
+                            return start + duration / 2;
+
+                        start += duration;
+                        duration = 0;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // The browser may still be writing the playlist or switching streams.
+            }
+        }
+        return null;
     }
     #endregion
 
