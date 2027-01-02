@@ -1,15 +1,10 @@
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using Shared.Models.Base;
 using Shared.Models.Templates;
 using Shared.Services;
-using Shared.Services.RxEnumerate;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
-using JsonSerializer = System.Text.Json.JsonSerializer;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web;
@@ -19,15 +14,7 @@ namespace Lift;
 public struct LiftInvoke
 {
     #region LiftInvoke
-    const string liftUA = "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36";
-
-    static readonly JsonSerializerOptions jsonOptions = new JsonSerializerOptions
-    {
-        AllowTrailingCommas = true
-    };
-
-    static string apiHostCache;
-    static DateTime apiHostExpiry;
+    string Api => (string.IsNullOrWhiteSpace(init.apihost) ? init.host : init.apihost).TrimEnd('/');
 
     string host, route;
     HttpHydra httpHydra;
@@ -44,294 +31,56 @@ public struct LiftInvoke
     }
     #endregion
 
-    #region Headers
-    List<HeadersModel> EmbedHeaders()
+    #region Playlist
+    public async Task<PlaylistModel> Playlist(long orid, string title, string original_title, int year, int serial)
     {
-        string referer = string.IsNullOrWhiteSpace(init.embedreferer) ? "https://lift3.ws" : init.embedreferer;
-
-        return HeadersModel.Init(
-            ("User-Agent", liftUA),
-            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
-            ("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8"),
-            ("Referer", referer),
-            ("Origin", referer.TrimEnd('/')),
-            ("Cache-Control", "no-cache"),
-            ("Pragma", "no-cache"),
-            ("Sec-Fetch-Dest", "iframe"),
-            ("Sec-Fetch-Mode", "navigate"),
-            ("Sec-Fetch-Site", "cross-site")
-        );
-    }
-
-    List<HeadersModel> AuthHeaders()
-    {
-        string user = string.IsNullOrWhiteSpace(init.login) ? "lift1" : init.login;
-        string pass = string.IsNullOrWhiteSpace(init.passwd) ? "lift1" : init.passwd;
-        string basic = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{pass}"));
-
-        return HeadersModel.Init(
-            ("Authorization", $"Basic {basic}"),
-            ("Accept", "application/json")
-        );
-    }
-    #endregion
-
-    #region Embed URL
-    string BuildEmbedURL(long orid, long kinopoisk_id, string imdb_id, int season = 0, int episode = 0)
-    {
-        string path;
-
-        if (kinopoisk_id > 0)
-            path = "/embed/kp/" + kinopoisk_id;
-        else if (!string.IsNullOrWhiteSpace(imdb_id))
-            path = "/embed/imdb/" + HttpUtility.UrlEncode(imdb_id.Trim());
-        else if (orid > 0)
-            path = "/embed/movie/" + orid;
-        else
+        if (orid <= 0)
+            orid = await FindLiftId(title, original_title, year, serial);
+        if (orid <= 0)
             return null;
 
-        string embedhost = string.IsNullOrWhiteSpace(init.embedhost) ? "https://api.zenithjs.ws" : init.embedhost.TrimEnd('/');
-        string consumer = string.IsNullOrWhiteSpace(init.consumerhost) ? "lift.com" : init.consumerhost;
-
-        string query = "host=" + HttpUtility.UrlEncode(consumer);
-
-        if (season > 0)
-            query += "&season=" + season;
-
-        if (episode > 0)
-            query += "&episode=" + episode;
-
-        return embedhost + path + "?" + query;
-    }
-    #endregion
-
-    #region Embed
-    async public Task<EmbedModel> Embed(string imdb_id, long kinopoisk_id, long orid, string title, string original_title, int year, int serial)
-    {
-        string url = BuildEmbedURL(orid, kinopoisk_id, imdb_id);
-        string content = url != null ? await FetchEmbed(url) : null;
-
-        // Нет карточки по KP/IMDB — ищем внутренний id Lift по названию и году.
-        if (string.IsNullOrWhiteSpace(content) && !string.IsNullOrWhiteSpace(title))
-        {
-            long liftid = await FindLiftId(title, original_title, year, serial);
-            if (liftid > 0)
-                content = await FetchEmbed(BuildEmbedURL(liftid, 0, null));
-        }
-
-        if (string.IsNullOrWhiteSpace(content))
+        var md = await httpHydra.Get<PlaylistModel>($"{Api}/playlist?id={orid}");
+        if (md == null || md.franchise_id != orid)
             return null;
 
-        #region Сериал
-        if (content.Contains("seasons:", StringComparison.Ordinal))
+        Media first = md;
+        if (md.seasons != null)
         {
-            try
+            md.seasons = md.seasons.Where(s => s != null && s.season > 0 && s.episodes != null)
+                .OrderBy(s => s.season).ToArray();
+            first = md.seasons.SelectMany(s => s.episodes).FirstOrDefault(e => e?.dash != null || e?.hls != null);
+        }
+
+        if (first?.dash == null && first?.hls == null)
+            return null;
+
+        if (init.qualitys)
+        {
+            if (first.dash != null && (init.dash || first.hls == null))
+                md.height = await DashHeight(first.dash);
+            else
             {
-                string raw = Rx.Slice(content, "seasons:", "\n").ToString().Trim().TrimEnd(',');
-
-                if (raw.Length > 2 && raw[0] == '[')
-                {
-                    var root = JsonSerializer.Deserialize<SerialModel[]>(raw, jsonOptions);
-
-                    if (root != null && root.Length > 0)
-                    {
-                        var seasons = root.Where(i => i != null && i.season > 0).OrderBy(i => i.season).ToArray();
-
-                        return new EmbedModel()
-                        {
-                            serial = seasons,
-                            height = await SerialHeight(seasons)
-                        };
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Error(ex, "{Class} {CatchId}", "Lift", "id_lift_seasons");
+                md.qualities = await HlsQualities(first.hls);
+                md.height = md.qualities?.FirstOrDefault()?.height ?? 0;
             }
         }
-        #endregion
 
-        #region Фильм
-        try
-        {
-            var rx = Rx.Split("makePlayer\\(\\{", content);
-
-            if (rx.Count > 1)
-            {
-                var body = rx[1].Span;
-
-                var movie = new Movie()
-                {
-                    hls = Rx.Match(body, "hls: +\"(https?://[^\"]+\\.m3u[^\"]+)\""),
-                    dash = Rx.Match(body, "dasha?: +\"(https?://[^\"]+\\.mp[^\"]+)\""),
-                    name = Rx.Match(body, "audio: +\\{\"names\":\\[\"([^\"]+)\"")
-                };
-
-                if (string.IsNullOrEmpty(movie.hls) && string.IsNullOrEmpty(movie.dash))
-                    return null;
-
-                if (string.IsNullOrWhiteSpace(movie.name))
-                    movie.name = "По умолчанию";
-
-                movie.voicename = movie.name
-                    .Replace("\"", string.Empty)
-                    .Replace("delete", string.Empty)
-                    .Trim();
-
-                movie.voicename = Regex.Replace(movie.voicename, "[, ]+$", string.Empty);
-
-                if (string.IsNullOrWhiteSpace(movie.voicename))
-                    movie.voicename = "Lift";
-
-                // Preserve original array positions: blank/deleted names must not shift indices.
-                movie.voices = ParseVoices(body.ToString());
-                movie.cc = ParseCc(body);
-
-                if (init.qualitys && !string.IsNullOrEmpty(movie.hls))
-                    movie.qualities = await HlsQualities(movie.hls);
-
-                if (init.qualitys && !string.IsNullOrEmpty(movie.dash))
-                    movie.dashqualities = await DashQualities(movie.dash);
-
-                return new EmbedModel()
-                {
-                    movie = movie,
-                    height = MaxHeight(movie.qualities, movie.dashqualities)
-                };
-            }
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "{Class} {CatchId}", "Lift", "id_lift_movie");
-        }
-        #endregion
-
-        return null;
-    }
-
-    async Task<string> FetchEmbed(string url)
-    {
-        string content = null;
-
-        try
-        {
-            await httpHydra.GetSpan(url, span => content = span.ToString(), addheaders: EmbedHeaders());
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "{Class} {CatchId}", "Lift", "id_lift_embed");
-        }
-
-        return content;
-    }
-
-    static string[] ParseVoices(string text)
-    {
-        try
-        {
-            var match = Regex.Match(text, @"\baudio\s*:\s*\{\s*""names""\s*:\s*\[");
-            if (match.Success)
-            {
-                string raw = SliceArray(text, match.Index + match.Length - 1);
-                if (!string.IsNullOrWhiteSpace(raw))
-                    return JsonSerializer.Deserialize<string[]>(raw, jsonOptions);
-            }
-        }
-        catch { }
-        return null;
+        return md;
     }
 
     static bool ValidVoice(string name)
         => !string.IsNullOrWhiteSpace(name)
             && !string.Equals(name.Trim(), "delete", StringComparison.OrdinalIgnoreCase);
 
-    Cc[] ParseCc(ReadOnlySpan<char> body)
-    {
-        try
-        {
-            string text = body.ToString();
-
-            // "cc": [...] в сериалах и cc: [...] в фильмах; ищем именно массив,
-            // а не первое "cc:", которое может оказаться в stun/turn-адресе.
-            var match = Regex.Match(text, "\"cc\"\\s*:\\s*\\[|\\bcc\\s*:\\s*\\[", RegexOptions.IgnoreCase);
-
-            if (!match.Success)
-                return null;
-
-            string raw = SliceArray(text, match.Index + match.Length - 1);
-
-            if (!string.IsNullOrWhiteSpace(raw))
-                return JsonSerializer.Deserialize<Cc[]>(raw, jsonOptions);
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "{Class} {CatchId}", "Lift", "id_lift_cc");
-        }
-
-        return null;
-    }
-
-    static string SliceArray(string text, int start)
-    {
-        int depth = 0;
-        bool inString = false, escaped = false;
-        char quote = '\0';
-
-        for (int i = start; i < text.Length; i++)
-        {
-            char c = text[i];
-
-            if (inString)
-            {
-                if (escaped)
-                    escaped = false;
-                else if (c == '\\')
-                    escaped = true;
-                else if (c == quote)
-                    inString = false;
-
-                continue;
-            }
-
-            if (c == '"' || c == '\'')
-            {
-                inString = true;
-                quote = c;
-                continue;
-            }
-
-            if (c == '[')
-                depth++;
-            else if (c == ']')
-            {
-                depth--;
-
-                if (depth == 0)
-                    return text.Substring(start, i - start + 1);
-            }
-        }
-
-        return null;
-    }
     #endregion
 
-    #region HLS qualities
+    #region Qualities
     async Task<List<Quality>> HlsQualities(string master)
     {
         if (string.IsNullOrWhiteSpace(master) || !master.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        string text = null;
-
-        try
-        {
-            await httpHydra.GetSpan(master, span => text = span.ToString(), addheaders: EmbedHeaders());
-        }
-        catch
-        {
-            return null;
-        }
+        string text = await DashProxy.FetchString(master, init);
 
         if (string.IsNullOrWhiteSpace(text) || !text.Contains("#EXTM3U", StringComparison.Ordinal))
             return null;
@@ -363,18 +112,16 @@ public struct LiftInvoke
 
             if (pendingLabel != null && line.Length > 0 && line[0] != '#')
             {
-                string abs = line;
-
-                try
+                if (!Uri.TryCreate(new Uri(master), line, out var abs) || !DashProxy.Allowed(abs))
                 {
-                    abs = new Uri(new Uri(master), line).ToString();
+                    pendingLabel = null;
+                    continue;
                 }
-                catch { }
 
                 list.Add(new Quality()
                 {
                     label = pendingLabel,
-                    url = abs,
+                    url = abs.AbsoluteUri,
                     height = pendingHeight,
                     width = pendingWidth
                 });
@@ -390,69 +137,18 @@ public struct LiftInvoke
             : null;
     }
 
-    async Task<int> SerialHeight(SerialModel[] serial)
+    async Task<int> DashHeight(string mpd)
     {
-        if (!init.qualitys || serial == null || serial.Length == 0)
-            return 0;
-
-        var first = serial
-            .SelectMany(i => i.episodes ?? Array.Empty<Episode>())
-            .FirstOrDefault(i => i != null && (
-                !string.IsNullOrEmpty(i.hls) ||
-                !string.IsNullOrEmpty(i.dash) ||
-                !string.IsNullOrEmpty(i.dasha)));
-
-        if (first == null)
-            return 0;
-
-        var hls = !string.IsNullOrEmpty(first.hls) ? await HlsQualities(first.hls) : null;
-
-        string dashUrl = !string.IsNullOrEmpty(first.dash) ? first.dash : first.dasha;
-        var dash = !string.IsNullOrEmpty(dashUrl) ? await DashQualities(dashUrl) : null;
-
-        return MaxHeight(hls, dash);
-    }
-
-    async Task<List<Quality>> DashQualities(string mpd)
-    {
-        if (string.IsNullOrWhiteSpace(mpd))
-            return null;
-
         string text = await DashProxy.FetchString(mpd, init);
-
-        if (string.IsNullOrWhiteSpace(text))
-            return null;
-
-        var list = new List<Quality>();
-
-        foreach (Match match in Regex.Matches(text, @"<Representation\b[^>]*>", RegexOptions.IgnoreCase))
+        int height = 0;
+        foreach (Match match in Regex.Matches(text ?? string.Empty, @"<Representation\b[^>]*>", RegexOptions.IgnoreCase))
         {
-            string tag = match.Value;
-
-            string mime = Attr(tag, "mimeType");
-
-            if (mime != null && mime.StartsWith("audio", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            int width = AttrInt(tag, "width");
-            int height = AttrInt(tag, "height");
-
-            if (height <= 0)
-                continue;
-
-            int effective = EffectiveHeight(width, height);
-
-            list.Add(new Quality()
-            {
-                label = Label(effective),
-                height = effective,
-                width = width
-            });
+            int width = AttrInt(match.Value, "width");
+            int h = AttrInt(match.Value, "height");
+            if (h > 0)
+                height = Math.Max(height, EffectiveHeight(width, h));
         }
-
-        return list.Count > 0
-            ? list.OrderByDescending(i => i.height).ToList()
-            : null;
+        return height;
     }
 
     static string Attr(string tag, string name)
@@ -467,58 +163,18 @@ public struct LiftInvoke
         return int.TryParse(value, out int result) ? result : 0;
     }
 
-    public string Badge(EmbedModel md)
+    public string Badge(PlaylistModel md)
     {
         if (md == null)
             return string.Empty;
 
-        int height = md.height;
-
-        if (height <= 0 && md.movie != null)
-            height = MaxHeight(md.movie.qualities, md.movie.dashqualities);
-
-        if (height > 0)
-            return Label(height);
-
-        // Манифест не прочитался, но поток есть — не прячем источник.
-        if (md.movie != null && (!string.IsNullOrEmpty(md.movie.hls) || !string.IsNullOrEmpty(md.movie.dash)))
-            return "720p";
-
-        if (md.serial != null && md.serial.Length > 0)
-            return "720p";
-
-        return string.Empty;
+        return md.height > 0 ? Label(md.height) : "720p";
     }
 
     static int EffectiveHeight(int width, int height)
     {
         int byWidth = width > 0 ? (int)Math.Round(width * 9.0 / 16.0) : 0;
         return Math.Max(height, byWidth);
-    }
-
-    static int MaxHeight(List<Quality> first, List<Quality> second)
-    {
-        int height = 0;
-
-        if (first != null)
-        {
-            foreach (var item in first)
-            {
-                if (item != null && item.height > height)
-                    height = item.height;
-            }
-        }
-
-        if (second != null)
-        {
-            foreach (var item in second)
-            {
-                if (item != null && item.height > height)
-                    height = item.height;
-            }
-        }
-
-        return height;
     }
 
     static string Label(int height)
@@ -546,37 +202,37 @@ public struct LiftInvoke
     #endregion
 
     #region Tpl
-    public ITplResult Tpl(EmbedModel md, string imdb_id, long kinopoisk_id, long orid, string title, string original_title, short s, bool rjson = false, IReadOnlyList<HeadersModel> headers = null, VastConf vast = null, string selectedVoice = null)
+    public ITplResult Tpl(PlaylistModel md, string title, string original_title, short s, bool rjson = false, IReadOnlyList<HeadersModel> headers = null, VastConf vast = null, string selectedVoice = null)
     {
         if (md == null)
             return default;
 
-        if (md.movie != null)
+        if (md.seasons == null)
         {
             #region Фильм
-            string dashUrl = string.IsNullOrEmpty(md.movie.dash)
+            string dashUrl = string.IsNullOrEmpty(md.dash)
                 ? null
-                : DashProxy.ManifestUrl(host, md.movie.dash);
+                : DashProxy.ManifestUrl(host, md.dash);
 
             string stream = init.dash && dashUrl != null
                 ? dashUrl
-                : (string.IsNullOrEmpty(md.movie.hls) ? dashUrl : md.movie.hls);
+                : (string.IsNullOrEmpty(md.hls) ? dashUrl : md.hls);
 
             if (string.IsNullOrEmpty(stream))
                 return default;
 
-            var voices = md.movie.voices;
+            var voices = md.audio?.names;
             if (stream == dashUrl && voices != null && voices.Any(ValidVoice))
             {
                 var choices = new MovieTpl(title, original_title, voices.Length);
-                var subs = BuildSubtitles(md.movie.cc);
+                var subs = BuildSubtitles(md.cc);
                 for (int i = 0; i < voices.Length; i++)
                 {
                     if (!ValidVoice(voices[i]))
                         continue;
 
                     string name = voices[i].Trim();
-                    string audioLink = DashProxy.ManifestUrl(host, md.movie.dash, i);
+                    string audioLink = DashProxy.ManifestUrl(host, md.dash, i);
                     choices.Append(name, audioLink,
                         streamquality: BuildQualitys(null, audioLink, md.height),
                         subtitles: subs, voice_name: name, headers: headers, vast: vast);
@@ -586,19 +242,19 @@ public struct LiftInvoke
 
             var mtpl = new MovieTpl(title, original_title, 1);
 
-            var subtitles = BuildSubtitles(md.movie.cc);
-            var qualitys = BuildQualitys(md.movie.qualities, dashUrl, md.height);
+            var subtitles = BuildSubtitles(md.cc);
+            var qualitys = BuildQualitys(md.qualities, stream == dashUrl ? dashUrl : null, md.height);
 
             string link = stream == dashUrl
                 ? stream
                 : onstreamfile.Invoke(stream.Replace("\\u0026", "&"));
 
             mtpl.Append(
-                md.movie.name,
+                voices?.FirstOrDefault(ValidVoice) ?? "По умолчанию",
                 link,
                 streamquality: qualitys,
                 subtitles: subtitles,
-                voice_name: string.IsNullOrWhiteSpace(md.movie.voicename) ? "Lift" : md.movie.voicename,
+                voice_name: voices?.FirstOrDefault(ValidVoice) ?? "Lift",
                 headers: headers,
                 vast: vast
             );
@@ -608,7 +264,7 @@ public struct LiftInvoke
         }
 
         #region Сериал
-        if (md.serial == null || md.serial.Length == 0)
+        if (md.seasons == null || md.seasons.Length == 0)
             return default;
 
         string enc_title = HttpUtility.UrlEncode(title);
@@ -618,13 +274,13 @@ public struct LiftInvoke
         {
             if (s == -1)
             {
-                var tpl = new SeasonTpl(md.serial.Length);
+                var tpl = new SeasonTpl(md.seasons.Length);
 
-                foreach (var season in md.serial)
+                foreach (var season in md.seasons)
                 {
                     tpl.Append(
                         $"{season.season} сезон",
-                        BuildSeasonLink(imdb_id, kinopoisk_id, orid, title, original_title, season.season, rjson, enc_title, enc_original_title),
+                        BuildSeasonLink(md.franchise_id, season.season, rjson, enc_title, enc_original_title),
                         season.season
                     );
                 }
@@ -632,7 +288,7 @@ public struct LiftInvoke
                 return tpl;
             }
 
-            var episodes = md.serial.FirstOrDefault(i => i.season == s)?.episodes;
+            var episodes = md.seasons.FirstOrDefault(i => i.season == s)?.episodes;
 
             if (episodes == null || episodes.Length == 0)
                 return default;
@@ -642,7 +298,7 @@ public struct LiftInvoke
             var available = new List<string>();
             foreach (var ep in episodes)
             {
-                if (ep == null || (string.IsNullOrWhiteSpace(ep.dash) && string.IsNullOrWhiteSpace(ep.dasha))
+                if (ep?.dash == null
                     || (!init.dash && !string.IsNullOrWhiteSpace(ep.hls)))
                     continue;
 
@@ -661,7 +317,7 @@ public struct LiftInvoke
             var vtpl = new VoiceTpl(available.Count);
             foreach (var name in available)
                 vtpl.Append(name, string.Equals(name, activeVoice, StringComparison.OrdinalIgnoreCase),
-                    BuildSeasonLink(imdb_id, kinopoisk_id, orid, title, original_title, s, rjson, enc_title, enc_original_title)
+                    BuildSeasonLink(md.franchise_id, s, rjson, enc_title, enc_original_title)
                     + "&voice=" + HttpUtility.UrlEncode(name));
 
             var etpl = new EpisodeTpl(vtpl, episodes.Length);
@@ -671,7 +327,7 @@ public struct LiftInvoke
                 if (episode == null || string.IsNullOrEmpty(episode.episode))
                     continue;
 
-                string episodeDash = !string.IsNullOrEmpty(episode.dash) ? episode.dash : episode.dasha;
+                string episodeDash = episode.dash;
 
                 string dashUrl = string.IsNullOrEmpty(episodeDash)
                     ? null
@@ -706,7 +362,7 @@ public struct LiftInvoke
                 }
 
                 var subtitles = BuildSubtitles(episode.cc);
-                var qualitys = BuildQualitys(null, dashUrl, md.height);
+                var qualitys = stream == dashUrl ? BuildQualitys(null, dashUrl, md.height) : null;
 
                 string link = stream == dashUrl
                     ? stream
@@ -736,18 +392,9 @@ public struct LiftInvoke
         #endregion
     }
 
-    string BuildSeasonLink(string imdb_id, long kinopoisk_id, long orid, string title, string original_title, int season, bool rjson, string enc_title, string enc_original_title)
+    string BuildSeasonLink(long orid, int season, bool rjson, string enc_title, string enc_original_title)
     {
-        var sb = new StringBuilder(host).Append(route).Append("?s=").Append(season);
-
-        if (kinopoisk_id > 0)
-            sb.Append("&kinopoisk_id=").Append(kinopoisk_id);
-
-        if (!string.IsNullOrWhiteSpace(imdb_id))
-            sb.Append("&imdb_id=").Append(HttpUtility.UrlEncode(imdb_id));
-
-        if (orid > 0)
-            sb.Append("&orid=").Append(orid);
+        var sb = new StringBuilder(host).Append(route).Append("?s=").Append(season).Append("&orid=").Append(orid);
 
         if (!string.IsNullOrWhiteSpace(enc_title))
             sb.Append("&title=").Append(enc_title);
@@ -770,7 +417,7 @@ public struct LiftInvoke
 
         foreach (var item in cc)
         {
-            if (!string.IsNullOrWhiteSpace(item?.url))
+            if (DashProxy.Allowed(item?.url))
                 subtitles.Append(item.name ?? "Субтитры", onstreamfile.Invoke(item.url));
         }
 
@@ -808,47 +455,25 @@ public struct LiftInvoke
         if (string.IsNullOrWhiteSpace(title))
             return null;
 
-        string api = await ResolveApiHost();
-
-        if (string.IsNullOrEmpty(api))
-            return null;
-
-        string json = null;
-
-        try
-        {
-            json = await httpHydra.Get($"{api}/search?q={HttpUtility.UrlEncode(title)}", addheaders: AuthHeaders());
-        }
-        catch (Exception ex)
-        {
-            Serilog.Log.Error(ex, "{Class} {CatchId}", "Lift", "id_lift_search");
-        }
-
-        if (string.IsNullOrWhiteSpace(json))
-            return null;
-
-        try
-        {
-            return JsonConvert.DeserializeObject<LiftSearchResponse>(json)?.items;
-        }
-        catch
-        {
-            return null;
-        }
+        var response = await httpHydra.Get<LiftSearchResponse>($"{Api}/search?q={HttpUtility.UrlEncode(title)}");
+        return response?.items;
     }
 
-    async public Task<long> FindLiftId(string title, string original_title, int year, int serial)
+    async Task<long> FindLiftId(string title, string original_title, int year, int serial)
     {
-        var items = await Search(title);
+        string query = string.IsNullOrWhiteSpace(title) ? original_title : title;
+        var item = Match(await Search(query), title, original_title, year, serial);
+        if (item == null && !string.IsNullOrWhiteSpace(original_title) && original_title != query)
+            item = Match(await Search(original_title), title, original_title, year, serial);
 
-        if (items == null || items.Count == 0)
-            return 0;
-
-        return Match(items, title, original_title, year, serial)?.id ?? 0;
+        return item?.id ?? 0;
     }
 
     static LiftItem Match(List<LiftItem> items, string title, string original_title, int year, int serial)
     {
+        if (items == null)
+            return null;
+
         string ntitle = Normalize(title);
         string noriginal = Normalize(original_title);
 
@@ -910,145 +535,4 @@ public struct LiftInvoke
         return Regex.Replace(sb.ToString(), "\\s+", " ").Trim();
     }
     #endregion
-
-    #region API host
-    async Task<string> ResolveApiHost()
-    {
-        if (!string.IsNullOrWhiteSpace(init.apihost))
-            return init.apihost.TrimEnd('/');
-
-        if (!string.IsNullOrEmpty(apiHostCache) && DateTime.UtcNow < apiHostExpiry)
-            return apiHostCache;
-
-        var candidates = new List<string>();
-
-        if (init.primaryhosts != null)
-            candidates.AddRange(init.primaryhosts);
-
-        candidates.AddRange(new[]
-        {
-            "https://lateremb.ws",
-            "https://embandr.ws",
-            "https://twemd.ws",
-            "https://faphz.com",
-            "https://niteface.ws",
-            "https://tfil.net"
-        });
-
-        if (!string.IsNullOrWhiteSpace(init.sourcecraft))
-        {
-            string text = await TryGet(init.sourcecraft);
-
-            if (!string.IsNullOrWhiteSpace(text))
-                candidates.AddRange(text.Split('\n'));
-        }
-
-        if (!string.IsNullOrWhiteSpace(init.gistid))
-        {
-            string gist = await TryGet("https://api.github.com/gists/" + init.gistid);
-
-            if (!string.IsNullOrWhiteSpace(gist))
-            {
-                try
-                {
-                    var files = JObject.Parse(gist)["files"] as JObject;
-
-                    if (files != null)
-                    {
-                        foreach (var file in files.Properties())
-                        {
-                            string content = file.Value?["content"]?.ToString();
-
-                            if (!string.IsNullOrWhiteSpace(content))
-                            {
-                                candidates.AddRange(content.Split('\n'));
-                                break;
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-        }
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (string raw in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(raw) || raw.TrimStart().StartsWith("#", StringComparison.Ordinal))
-                continue;
-
-            string front = raw.Trim();
-
-            if (!front.Contains("://", StringComparison.Ordinal))
-                front = "https://" + front;
-
-            front = front.TrimEnd('/');
-
-            if (!seen.Add(front))
-                continue;
-
-            string api = ApiFromFrontend(front);
-
-            if (string.IsNullOrEmpty(api))
-                continue;
-
-            if (await ProbeApi(api))
-            {
-                apiHostCache = api;
-                apiHostExpiry = DateTime.UtcNow.AddMinutes(30);
-                return api;
-            }
-        }
-
-        return apiHostCache;
-    }
-
-    async Task<string> TryGet(string url)
-    {
-        try
-        {
-            return await httpHydra.Get(url);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    async Task<bool> ProbeApi(string api)
-    {
-        string res = null;
-
-        try
-        {
-            res = await httpHydra.Get(api + "/list?type=film&limit=1", addheaders: AuthHeaders());
-        }
-        catch { }
-
-        if (string.IsNullOrWhiteSpace(res))
-            return false;
-
-        res = res.TrimStart();
-
-        return res.StartsWith("[", StringComparison.Ordinal) || res.StartsWith("{", StringComparison.Ordinal);
-    }
-
-    static string ApiFromFrontend(string frontend)
-    {
-        if (!Uri.TryCreate(frontend, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
-            return null;
-
-        string[] parts = uri.Host.Split('.');
-
-        if (parts.Length >= 3)
-        {
-            parts[0] = "api";
-            return uri.Scheme + "://" + string.Join(".", parts);
-        }
-
-        return uri.Scheme + "://api." + uri.Host;
-    }
-    #endregion
 }
-
