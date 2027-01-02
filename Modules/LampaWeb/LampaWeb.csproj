@@ -17,6 +17,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="plugins\google-cast*.js">
+      <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+    </None>
     <None Update="plugins\deny.js">
       <CopyToPublishDirectory>Always</CopyToPublishDirectory>
     </None>
